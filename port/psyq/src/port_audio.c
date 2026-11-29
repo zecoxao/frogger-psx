@@ -19,6 +19,11 @@
 #include <stdlib.h>
 #include <math.h>
 
+/* CD-XA music (port_xa.c) is mixed on top of the SPU here. */
+extern void host_xa_init(void);
+extern void host_xa_set_output_rate(int rate);
+extern void host_xa_mix(short *out, int frames);
+
 #define OUT_FREQ   44100
 #define SPU_RAM_SZ (512*1024)
 #define NVOICE     24
@@ -111,6 +116,7 @@ static void mix(void *ud, Uint8 *stream, int len)
         if (r > 32767) r = 32767; if (r < -32768) r = -32768;
         out[i*2] = (short)l; out[i*2+1] = (short)r;
     }
+    host_xa_mix(out, frames);             /* add CD-XA music on top of the SPU */
     if (g_dump) fwrite(stream, 1, len, g_dump);
 }
 
@@ -127,6 +133,8 @@ void SsInit(void)
     g_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (!g_dev) { fprintf(stderr,"[audio] open failed: %s\n", SDL_GetError()); return; }
     if (getenv("PORT_AUDIO_DUMP")) g_dump = fopen(getenv("PORT_AUDIO_DUMP"), "wb");
+    host_xa_init();
+    host_xa_set_output_rate(have.freq);
     SDL_PauseAudioDevice(g_dev, 0);
     fprintf(stderr, "[audio] SDL audio up: %d Hz stereo\n", have.freq);
 }

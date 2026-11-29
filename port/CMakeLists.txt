@@ -46,7 +46,9 @@ set(PORT_DEFS __psx __psx__ _PSYQ _LANGUAGE_C LANGUAGE_C __EXTENSIONS__ BUILDING
 if(WIN32)
     list(APPEND PORT_DEFS _WCHAR_T_DEFINED)
 endif()
-set(PORT_COPTS -funsigned-char -fcommon -w -fno-stack-protector -g
+# -x c: the repo's sources use an upper-case .C extension, which GCC would
+# otherwise compile as C++ (e.g. PLAYXA.C). Force the C front end explicitly.
+set(PORT_COPTS -x c -funsigned-char -fcommon -w -fno-stack-protector -g
     -Wno-error=incompatible-pointer-types -Wno-error=int-conversion
     -Wno-error=implicit-function-declaration -Wno-error=implicit-int
     "SHELL:-include stdio.h" "SHELL:-include stdlib.h" "SHELL:-include string.h")
@@ -84,7 +86,7 @@ function(resolve_tus out_var dir)
                 get_filename_component(_b ${f} NAME_WE)
                 string(TOLOWER "${_b}" _bl)
                 if(_bl STREQUAL "${tu}")
-                    set(_found ${f})
+                    get_filename_component(_found "${f}" REALPATH)
                     break()
                 endif()
             endif()
@@ -101,12 +103,18 @@ endfunction()
 resolve_tus(GAME_FILES   ${GAME_SRC}   ${GAME_TU})
 resolve_tus(ENGINE_FILES ${ENGINE_SRC} ${ENGINE_TU})
 
+# The repo's sources use an upper-case .C extension. CMake classifies .C as C++
+# on some hosts; with no CXX language enabled it would silently drop such a file
+# from the target (this bit PLAYXA.C). Force every game/engine TU to build as C.
+set_source_files_properties(${GAME_FILES} ${ENGINE_FILES} PROPERTIES LANGUAGE C)
+
 # Host backend: real system headers + 32-bit SDL2 (headers are arch-independent;
 # -m32 makes the linker pick /usr/lib/i386-linux-gnu via multiarch).
 add_library(porthost STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/host_video.c
     ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/port_cd.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/port_audio.c)
+    ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/port_audio.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/port_xa.c)
 target_include_directories(porthost PRIVATE ${SDL2_INCLUDE_DIR})
 target_compile_options(porthost PRIVATE -w)
 

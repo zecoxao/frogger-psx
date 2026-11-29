@@ -116,6 +116,8 @@ static GLenum g_tex_filter = GL_NEAREST; /* GL_NEAREST or GL_LINEAR (PORT_FILTER
 #define GL_CLAMP_TO_EDGE 0x812F
 #endif
 
+extern void host_xa_update(void);     /* port_xa.c: pump the music stream */
+
 int hostVideoInit(int w, int h)
 {
     if (g_win) return 0; /* already up */
@@ -573,6 +575,8 @@ void hostVideoPresent(void)
       int thr = atoi(getenv("PORT_SHOT_ON_SPRITE"));
       if (!done && port_cnt_sprt > thr) { host_screenshot(); done=1; } }
     SDL_GL_SwapWindow(g_win);          /* present; frame was cleared by PutDrawEnv */
+
+    host_xa_update();                  /* top up CD-XA music stream (main thread) */
 
     Uint64 freq = SDL_GetPerformanceFrequency();
     if (g_refresh_hz > 0) {            /* cap to target; 0 = uncapped */

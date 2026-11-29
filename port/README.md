@@ -18,10 +18,12 @@ sudo apt install -y gcc-multilib cmake ninja-build libsdl2-dev:i386 libgl1-mesa-
 # 2. build
 ./build.sh                       # -> port/build/frogger-pc
 
-# 3. game data: extract FROGPSX.MWD (+ streams) from YOUR OWN game disc backup
+# 3. game data: extract FROGPSX.MWD from YOUR OWN game disc backup
 python3 port/tools/extract_iso.py /path/to/Frogger.bin files
+# ...and the CD-XA music streams (raw sectors, one per tune file)
+for n in 1 2 3 4 5; do python3 port/tools/extract_xa.py /path/to/Frogger.bin files L_TUNES$n.STR; done
 
-# 4. run (reads files/FROGPSX.MWD)
+# 4. run (reads files/FROGPSX.MWD and the L_TUNES*.STR)
 ./run.sh
 ```
 
@@ -179,17 +181,27 @@ Verified: the boot/anti-piracy screen loads its VAB (280 KB) and triggers voices
 captured mix is non-silent (peak ~18.7k/32k, RMS ~2.8k). `PORT_AUDIO_DUMP=path` saves the
 raw s16 stereo mix; `port/tools/analyze_audio.py` reports level.
 FIRST CUT: pitch uses a 2^((note-centre)/12) approximation and ADSR is a simplified
-gate+release, so timbre may be slightly off. Music is XA/CD-streamed and still stubbed.
+gate+release, so timbre may be slightly off.
+
+### Music (WORKING — CD-XA ADPCM on SDL audio)
+`port_xa.c` plays the game's interleaved CD-XA music. The PSX streams L_TUNES{1..5}.STR
+and the CD hardware decodes the selected channel into the SPU; here that decode is in
+software: raw 2352-byte Mode2/Form2 sectors (see `extract_xa.py`) are filtered by subheader
+channel + audio submode, decoded as CD-XA 4-bit ADPCM (these files are 37800 Hz stereo),
+linearly resampled to the device rate and pushed to a ring buffer that the SDL audio
+callback mixes on top of the SPU. The stream is pumped once per frame on the main thread;
+the audio thread only drains the ring. `playxa.c`'s host branch drives it straight from the
+game's XA command queue (play/stop/channel/pause), so level and menu music play as intended.
+Verified: the frontend's tune decodes (peak ~23k/32k, lag-1 autocorrelation 0.99 — tonal,
+not noise). `PORT_XA_TEST="file,channel[,loop]"` force-plays a tune for testing.
 
 ### Remaining (by dependency)
 * Confirm interactive menu navigation reaches gameplay (then HUD + SFX are exercised).
-* **Music** is XA/CD-streamed (separate from the SPU) and still stubbed, as is FMV
-  (`Play_stream` skipped on host).
+* FMV video (`Play_stream`) is still skipped on host; only the audio side of XA is done.
 * Dynamic lighting (`gte_ncds/nccs/ncdt/ncct` are passthrough); gouraud is flat.
 * Minor texture-wrap/edge artifacts; `SPRT_8/16`/`TILE_1/8/16`; memcard.
-* Audio pitch/ADSR accuracy tuning.
+* Audio pitch/ADSR accuracy tuning; XA ADSR/pause fidelity.
 * Validate GTE projection vs reference (geometry looks right but isn't verified numerically).
-* FMV/XA streaming (`Play_stream` is skipped on host), SPU audio, memcard.
 * Cleanup debt: real prototypes for the category-D functions; revisit the `-Wno-error`
   demotions; remove the temporary SIGSEGV handler; run from a dir with `FROGPSX.MWD`.
 
