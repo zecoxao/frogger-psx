@@ -578,15 +578,28 @@ void hostVideoPresent(void)
 
     host_xa_update();                  /* top up CD-XA music stream (main thread) */
 
+    /* Precise fixed-schedule pacer. This game steps one logic frame per present,
+     * so its speed IS the present rate: it must be paced to exactly the target
+     * Hz (NOT the display's refresh -- a 120/144 Hz panel would overspeed it).
+     * Advance a fixed deadline by one period each frame (no drift), sleep to
+     * ~1.2 ms before it, then spin the remainder for sub-ms accuracy. */
     Uint64 freq = SDL_GetPerformanceFrequency();
+    static Uint64 g_next_present;
     if (g_refresh_hz > 0) {            /* cap to target; 0 = uncapped */
-        double target = 1.0 / (double)g_refresh_hz;
-        double elapsed = (double)(SDL_GetPerformanceCounter() - g_last_present) / freq;
-        if (elapsed < target) {
-            Uint32 ms = (Uint32)((target - elapsed) * 1000.0);
-            if (ms > 33) ms = 33;             /* never oversleep */
-            if (ms > 0) SDL_Delay(ms);
+        Uint64 period = (freq + (Uint64)g_refresh_hz / 2) / (Uint64)g_refresh_hz; /* rounded */
+        Uint64 now = SDL_GetPerformanceCounter();
+        if (g_next_present == 0) g_next_present = now;
+        g_next_present += period;
+        if (now + period * 4 < g_next_present) g_next_present = now + period; /* clock jumped */
+        if (now < g_next_present) {
+            double remain_ms = (double)(g_next_present - now) * 1000.0 / (double)freq;
+            if (remain_ms > 2.0) SDL_Delay((Uint32)(remain_ms - 1.2));
+            while (SDL_GetPerformanceCounter() < g_next_present) { /* spin to the exact tick */ }
+        } else if (now - g_next_present > period * 4) {
+            g_next_present = now;      /* fell far behind (hitch); resync, don't catch up fast */
         }
+    } else {
+        g_next_present = 0;            /* uncapped: reset schedule for when a cap returns */
     }
     g_last_present = SDL_GetPerformanceCounter();
 

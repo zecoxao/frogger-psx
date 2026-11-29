@@ -254,8 +254,15 @@ automatically).
 | `PORT_SCALE` | `3` | Internal render scale (supersamples the low-res PSX scene; 1 = native 320x240). |
 | `PORT_MSAA` | `4` | MSAA sample count for smooth polygon edges (0 = off; falls back if the driver can't). |
 | `PORT_FILTER` | `linear` | Texture filter: `linear` (softened) or `nearest` (crunchy PSX look). |
-| `PORT_FPS` | `60` | Frame cap: 60 = normal speed, 120 = ~2x (turbo), 0 = uncapped. F1 cycles at runtime. |
+| `PORT_FPS` | `60` | Frame rate: 60 = normal speed, 120 = ~2x (turbo), 0 = uncapped. F1 cycles at runtime. |
 | `SDL_GAMECONTROLLERCONFIG_FILE` | `gamecontrollerdb.txt` | Path to extra SDL controller mappings. |
+
+Frame rate: this is a fixed-timestep game that advances exactly one logic frame per
+presented frame, so its speed *is* the present rate. The host paces to the target Hz with a
+precise fixed-schedule pacer (sleep to ~1.2 ms before the deadline, then spin) — a steady
+60.0 fps at normal speed, independent of the monitor's refresh (a 120/144 Hz panel does
+**not** speed the game up). 120 is a genuine 2x turbo (the sim runs twice as fast), not
+interpolation; smooth >60 fps without a speed change would need frame interpolation (future).
 
 Controllers: SDL's built-in + HIDAPI mappings cover the common pads (Xbox, DualShock 4 /
 DualSense, Switch Pro), and the bundled community `gamecontrollerdb.txt` adds the long tail.
