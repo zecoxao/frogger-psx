@@ -5,19 +5,46 @@
  * to a background colour so you can confirm the loop and timing are alive.
  */
 #include "host_video.h"
+/* The game keeps its own console-style main() (source/MAIN.C); we do not let
+ * SDL redirect it to SDL_main / WinMain, so handle SDL's main hand-off here. */
+#define SDL_MAIN_HANDLED
 #include <SDL.h>
 #include <SDL_opengl.h>
 #include <stdio.h>
 #include <signal.h>
-#include <execinfo.h>
 #include <stdlib.h>
-#include <unistd.h>
-#include <sys/mman.h>
+#if defined(_WIN32)
+#  include <windows.h>
+#else
+#  include <execinfo.h>
+#  include <unistd.h>
+#  include <sys/mman.h>
+#endif
 
 /* The PSX runs entirely from writable RAM, so the game freely writes into what
  * the C compiler puts in read-only .rodata (e.g. string literals it edits in
- * place). On Linux those pages are read-only and such writes segfault. Emulate
+ * place). On the host those pages are read-only and such writes fault. Emulate
  * the console by making the process's read-only data pages writable at startup. */
+#if defined(_WIN32)
+__attribute__((constructor)) static void port_unprotect_rodata(void)
+{
+    /* Walk the committed regions and flip read-only data to read/write.
+     * Code (PAGE_EXECUTE_*) is left alone. */
+    SYSTEM_INFO si; GetSystemInfo(&si);
+    unsigned char *p = (unsigned char *)si.lpMinimumApplicationAddress;
+    unsigned char *end = (unsigned char *)si.lpMaximumApplicationAddress;
+    MEMORY_BASIC_INFORMATION mbi;
+    while (p < end && VirtualQuery(p, &mbi, sizeof mbi) == sizeof mbi) {
+        if (mbi.State == MEM_COMMIT &&
+            (mbi.Protect == PAGE_READONLY || mbi.Protect == PAGE_NOACCESS)) {
+            DWORD old;
+            VirtualProtect(mbi.BaseAddress, mbi.RegionSize, PAGE_READWRITE, &old); /* best effort */
+        }
+        p = (unsigned char *)mbi.BaseAddress + mbi.RegionSize;
+        if (mbi.RegionSize == 0) break;
+    }
+}
+#else
 __attribute__((constructor)) static void port_unprotect_rodata(void)
 {
     FILE *f = fopen("/proc/self/maps", "r");
@@ -31,15 +58,22 @@ __attribute__((constructor)) static void port_unprotect_rodata(void)
     }
     fclose(f);
 }
+#endif
 
 /* Temporary crash diagnostics: print a backtrace on SIGSEGV so we can see
  * where the stubbed runtime first falls over. Auto-installed at startup. */
 static void port_segv(int sig)
 {
+    fprintf(stderr, "\n[host] caught signal %d; backtrace:\n", sig);
+#if defined(_WIN32)
+    void *bt[32];
+    USHORT n = CaptureStackBackTrace(0, 32, bt, NULL);
+    for (USHORT i = 0; i < n; i++) fprintf(stderr, "  %p\n", bt[i]);
+#else
     void *bt[32];
     int n = backtrace(bt, 32);
-    fprintf(stderr, "\n[host] caught signal %d; backtrace:\n", sig);
     backtrace_symbols_fd(bt, n, 2);
+#endif
     _exit(139);
 }
 __attribute__((constructor)) static void port_install_segv(void)
@@ -47,9 +81,11 @@ __attribute__((constructor)) static void port_install_segv(void)
     setvbuf(stderr, NULL, _IONBF, 0);   /* unbuffered: debug survives _exit */
     setvbuf(stdout, NULL, _IONBF, 0);
     signal(SIGSEGV, port_segv);
+#if !defined(_WIN32)
     signal(SIGBUS, port_segv);
     signal(SIGALRM, port_segv);   /* watchdog: dump where we are after N sec */
     if (getenv("PORT_WATCHDOG")) alarm((unsigned)atoi(getenv("PORT_WATCHDOG")));
+#endif
 }
 
 /* Host debug printf usable from game TUs whose -include stdio.h resolves to the
@@ -82,6 +118,7 @@ int hostVideoInit(int w, int h)
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+    SDL_SetMainReady();   /* we use SDL_MAIN_HANDLED; the game owns main() */
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "[host] SDL_Init failed: %s\n", SDL_GetError());
         return -1;

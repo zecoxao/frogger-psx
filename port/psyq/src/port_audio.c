@@ -14,6 +14,7 @@
  * host headers (in porthost), no PsyQ headers -> K&R-compatible signatures.
  */
 #include <SDL.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>

@@ -60,6 +60,9 @@ stdout.txt
 /sdk/lib/elf/*.LIB
 # PC port build artifacts
 /port/build/
+/port/build-win/
+# Vendored MinGW i686 SDL2 for the Windows build (fetched by build-windows.ps1)
+/port/third_party/
 
 # Extracted game data (copyrighted -- bring your own disc; not distributed)
 /files/

@@ -10,8 +10,25 @@ set(ENGINE_SRC ${REPO}/source/API.SRC)
 # The PSX is a 32-bit machine. Build the port as 32-bit x86 so baked PSX data
 # structures (.MWI index, MOF/map/texture assets) have the same 4-byte-pointer
 # layout the game data was compiled for. Applies to C, ASM and linking.
-add_compile_options(-m32)
-add_link_options(-m32)
+# On Windows we build with a MinGW i686 toolchain that is already 32-bit, so
+# -m32 (a multilib flag) is only needed on Unix.
+if(NOT WIN32)
+    add_compile_options(-m32)
+    add_link_options(-m32)
+endif()
+
+# SDL2 + GL. On Windows use the vendored MinGW i686 SDL2 under third_party/;
+# on Unix use the system 32-bit SDL2 (multiarch) and libGL.
+if(WIN32)
+    set(SDL2_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL2)
+    set(SDL2_INCLUDE_DIR ${SDL2_ROOT}/include/SDL2)
+    set(SDL2_LIBS ${SDL2_ROOT}/lib/libSDL2.dll.a)
+    set(GL_LIBS opengl32)
+else()
+    set(SDL2_INCLUDE_DIR /usr/include/SDL2)
+    set(SDL2_LIBS SDL2)
+    set(GL_LIBS GL m)
+endif()
 
 # Include order: our inline-GTE overrides, then the authentic PsyQ headers.
 set(PORT_INCLUDES
@@ -21,6 +38,14 @@ set(PORT_INCLUDES
     ${ENGINE_SRC})
 
 set(PORT_DEFS __psx __psx__ _PSYQ _LANGUAGE_C LANGUAGE_C __EXTENSIONS__ BUILDING_ON_LINUX)
+# On Windows the PSX stddef.h typedefs wchar_t as 4-byte `unsigned long` (guard
+# _WCHAR_T), while MinGW's corecrt.h would redefine it as 2-byte `unsigned short`
+# (guard _WCHAR_T_DEFINED) when a runtime TU pulls a system header like <math.h>.
+# Pre-define MinGW's guard so it keeps the PSX definition and the two never clash.
+# wchar_t is unused in the game's baked data, so the width choice is immaterial.
+if(WIN32)
+    list(APPEND PORT_DEFS _WCHAR_T_DEFINED)
+endif()
 set(PORT_COPTS -funsigned-char -fcommon -w -fno-stack-protector -g
     -Wno-error=incompatible-pointer-types -Wno-error=int-conversion
     -Wno-error=implicit-function-declaration -Wno-error=implicit-int
@@ -82,13 +107,14 @@ add_library(porthost STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/host_video.c
     ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/port_cd.c
     ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/port_audio.c)
-target_include_directories(porthost PRIVATE /usr/include/SDL2)
+target_include_directories(porthost PRIVATE ${SDL2_INCLUDE_DIR})
 target_compile_options(porthost PRIVATE -w)
 
-# Embedded baked binaries (frogpsx_mwi / card_image). -I repo root so .incbin
-# resolves "merge/FROGPSX.MWI" etc.
+# Embedded baked binaries (frogpsx_mwi / card_image). Pass the repo root to the
+# preprocessor (-I) and the assembler (-Wa,-I) so .incbin resolves
+# "merge/FROGPSX.MWI" etc. from the build dir.
 add_library(portbin OBJECT ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/port_binaries.S)
-target_compile_options(portbin PRIVATE -I${REPO})
+target_compile_options(portbin PRIVATE -I${REPO} "-Wa,-I,${REPO}")
 
 set(RUNTIME_SRC
     ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/port_runtime.c
@@ -100,8 +126,19 @@ add_executable(frogger-pc ${GAME_FILES} ${ENGINE_FILES} ${RUNTIME_SRC}
 target_include_directories(frogger-pc PRIVATE ${PORT_INCLUDES})
 target_compile_definitions(frogger-pc PRIVATE ${PORT_DEFS})
 target_compile_options(frogger-pc PRIVATE ${PORT_COPTS})
-# Link the 32-bit SDL2 + GL directly (multiarch path); -rdynamic for the
-# temporary SIGSEGV backtrace handler.
-target_link_libraries(frogger-pc PRIVATE porthost SDL2 GL m)
-target_link_options(frogger-pc PRIVATE -rdynamic)
+# Link SDL2 + GL. On Unix -rdynamic exports symbols for the SIGSEGV backtrace
+# handler; MinGW has no such flag.
+target_link_libraries(frogger-pc PRIVATE porthost ${SDL2_LIBS} ${GL_LIBS})
+if(NOT WIN32)
+    target_link_options(frogger-pc PRIVATE -rdynamic)
+endif()
 set_target_properties(frogger-pc PROPERTIES LINKER_LANGUAGE C)
+
+# On Windows the game runs from a folder holding SDL2.dll; copy it next to the
+# executable so it launches in place.
+if(WIN32)
+    add_custom_command(TARGET frogger-pc POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${SDL2_ROOT}/bin/SDL2.dll $<TARGET_FILE_DIR:frogger-pc>
+        VERBATIM)
+endif()

@@ -1,6 +1,6 @@
 # Frogger PSX → native PC port
 
-A **native PC port** of the Frogger PSX source in the parent repo (32-bit x86, Linux/WSL).
+A **native PC port** of the Frogger PSX source in the parent repo (32-bit x86; Windows and Linux/WSL).
 It is *not* a binary recompilation: the repo already contains the full game source
 (~149k lines) and the Millennium "MR" engine source (`source/API.SRC`, 113 `.C` files), so
 the route is to **recompile the C natively** and replace the one blob layer — the
@@ -193,32 +193,46 @@ gate+release, so timbre may be slightly off. Music is XA/CD-streamed and still s
 * Cleanup debt: real prototypes for the category-D functions; revisit the `-Wno-error`
   demotions; remove the temporary SIGSEGV handler; run from a dir with `FROGPSX.MWD`.
 
-## Toolchain setup (pick one)
+## Native Windows build (32-bit, MSYS2 MinGW i686) — VERIFIED
 
-**Easiest — MSYS2 (gcc + cmake + SDL2 in one go):**
-```
-# install MSYS2 from https://www.msys2.org, then in the MSYS2 UCRT64 shell:
-pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake \
-                   mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-SDL2
-```
+The port must stay **32-bit** (baked PSX data assumes 4-byte pointers), so on Windows
+use the MSYS2 **MinGW i686** toolchain. MSYS2's 32-bit environment is frozen and no
+longer ships `mingw-w64-i686-SDL2`, so SDL2 comes from the official libsdl.org MinGW
+build instead. One script does the whole thing:
 
-**MSVC — Visual Studio Build Tools + CMake + vcpkg for SDL2:**
-```
-vcpkg install sdl2:x64-windows
-# configure with -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake
+```powershell
+winget install --id MSYS2.MSYS2 -e          # once
+powershell -ExecutionPolicy Bypass -File port\tools\build-windows.ps1
+# -> port\build-win\frogger-pc.exe (+ SDL2.dll beside it)
 ```
 
-## Build
+`build-windows.ps1` installs `mingw-w64-i686-{gcc,cmake,ninja,pkgconf}`, fetches the
+i686 SDL2 dev package into `port/third_party/SDL2` (gitignored), then configures and
+builds. The CMake handles Windows vs Unix: it drops `-m32`/`-rdynamic`, links the
+vendored SDL2 + `opengl32`, decorates the `.incbin` blob symbols with the i686 PE
+leading underscore, keeps the PSX `wchar_t`, and copies `SDL2.dll` next to the exe.
+Verified: `frogger-pc.exe` builds, links and launches — SDL2+OpenGL window and SDL
+audio come up and the MR engine boots (it then needs `FROGPSX.MWD`, below).
+
+To build by hand instead, from the repo root in a MINGW32 shell:
+```
+cmake -S port -B port/build-win -G Ninja && cmake --build port/build-win
+```
+
+## Linux / WSL build
 
 ```
 cmake -S port -B port/build -G Ninja
 cmake --build port/build
-# -> port/build/frogger-pc(.exe)
+# -> port/build/frogger-pc
 ```
 
-Run it from a folder containing the game's loose files (`FROGPSX.MWD`, the `.STR`/`.WAV`
-streams, etc.) — see `build/NTSC-U (USA)/files/`. CD paths like `cdrom:\...` are remapped to
-the working directory by the `libcd` shim.
+## Running
+
+Run the executable from a folder containing the game's loose files (`FROGPSX.MWD`, the
+`.STR`/`.WAV` streams, etc.) — see `build/NTSC-U (USA)/files/`. CD paths like `cdrom:\...`
+are remapped to the working directory by the `libcd` shim. On Windows, `SDL2.dll` must sit
+beside `frogger-pc.exe` (the build copies it there automatically).
 
 ## The iterative build-fix workflow (how milestone 1 → compiles)
 
