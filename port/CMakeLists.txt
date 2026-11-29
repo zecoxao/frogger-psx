@@ -142,3 +142,10 @@ if(WIN32)
             ${SDL2_ROOT}/bin/SDL2.dll $<TARGET_FILE_DIR:frogger-pc>
         VERBATIM)
 endif()
+
+# Community controller mappings (the "all controllers" long tail); copied next
+# to the exe so SDL_GameControllerAddMappingsFromFile finds it at runtime.
+add_custom_command(TARGET frogger-pc POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${CMAKE_CURRENT_SOURCE_DIR}/gamecontrollerdb.txt $<TARGET_FILE_DIR:frogger-pc>
+    VERBATIM)

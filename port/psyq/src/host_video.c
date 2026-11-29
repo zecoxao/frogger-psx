@@ -142,8 +142,27 @@ int hostVideoInit(int w, int h)
     }
     SDL_GL_SetSwapInterval(0); /* don't block on vblank; frame cap paces us */
 
+    /* "All controllers": SDL ships built-in mappings + HIDAPI for the common
+     * pads, and the community gamecontrollerdb.txt (bundled beside the exe, or
+     * pointed to by $SDL_GAMECONTROLLERCONFIG_FILE) adds the long tail of
+     * third-party and retro-style pads. Load it if present. */
+    {
+        const char *db = getenv("SDL_GAMECONTROLLERCONFIG_FILE");
+        int added = SDL_GameControllerAddMappingsFromFile(db ? db : "gamecontrollerdb.txt");
+        if (added > 0)
+            fprintf(stderr, "[host] loaded %d controller mappings from %s\n",
+                    added, db ? db : "gamecontrollerdb.txt");
+    }
+
     for (int i = 0; i < SDL_NumJoysticks(); ++i) {
-        if (SDL_IsGameController(i)) { g_pad = SDL_GameControllerOpen(i); break; }
+        if (SDL_IsGameController(i)) {
+            g_pad = SDL_GameControllerOpen(i);
+            if (g_pad) {
+                fprintf(stderr, "[host] controller: %s\n",
+                        SDL_GameControllerName(g_pad));
+                break;
+            }
+        }
     }
     g_last_present = SDL_GetPerformanceCounter();
     fprintf(stderr, "[host] video up: %dx%d logical\n", w, h);
