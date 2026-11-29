@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <string.h>
 #if defined(_WIN32)
 #  include <windows.h>
 #else
@@ -105,6 +106,15 @@ static int  g_logical_w = 320, g_logical_h = 240;
 static unsigned char g_cr = 0, g_cg = 0, g_cb = 0;
 static Uint64 g_last_present;      /* perf-counter ticks */
 static unsigned long g_pad_bits;
+static int    g_msaa = 0;              /* MSAA sample count actually obtained */
+static GLenum g_tex_filter = GL_NEAREST; /* GL_NEAREST or GL_LINEAR (PORT_FILTER) */
+
+#ifndef GL_MULTISAMPLE
+#define GL_MULTISAMPLE 0x809D
+#endif
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
 
 int hostVideoInit(int w, int h)
 {
@@ -126,21 +136,49 @@ int hostVideoInit(int w, int h)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
-    /* Present the PSX framebuffer at an integer-ish scale for crispness. */
-    int scale = 2;
-    g_win = SDL_CreateWindow("Frogger (PC port - scaffold)",
-                             SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                             w * scale, h * scale, SDL_WINDOW_OPENGL);
-    if (!g_win) {
-        fprintf(stderr, "[host] CreateWindow failed: %s\n", SDL_GetError());
-        return -1;
-    }
-    g_gl = SDL_GL_CreateContext(g_win);
-    if (!g_gl) {
-        fprintf(stderr, "[host] GL context failed: %s\n", SDL_GetError());
+    /* Render the low-res PSX scene at a higher internal resolution: a larger
+     * drawable supersamples the geometry (GL rasterises at window resolution,
+     * the ortho stays in logical PSX coords). PORT_SCALE sets the multiplier. */
+    int scale = 3;
+    if (getenv("PORT_SCALE")) { scale = atoi(getenv("PORT_SCALE")); if (scale < 1) scale = 1; }
+
+    /* MSAA smooths the low-poly polygon edges. PORT_MSAA = sample count (0 off).
+     * Request it, and fall back cleanly if the driver won't give that many. */
+    g_msaa = getenv("PORT_MSAA") ? atoi(getenv("PORT_MSAA")) : 4;
+    if (g_msaa < 0) g_msaa = 0;
+    for (;;) {
+        if (g_msaa > 0) {
+            SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
+            SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, g_msaa);
+        } else {
+            SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+            SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+        }
+        g_win = SDL_CreateWindow("Frogger (PC port)",
+                                 SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                 w * scale, h * scale, SDL_WINDOW_OPENGL);
+        if (g_win) g_gl = SDL_GL_CreateContext(g_win);
+        if (g_win && g_gl) break;
+        if (g_gl) { SDL_GL_DeleteContext(g_gl); g_gl = NULL; }
+        if (g_win) { SDL_DestroyWindow(g_win); g_win = NULL; }
+        if (g_msaa > 0) {           /* retry at a lower sample count, then off */
+            g_msaa = (g_msaa > 2) ? g_msaa / 2 : 0;
+            continue;
+        }
+        fprintf(stderr, "[host] window/GL context failed: %s\n", SDL_GetError());
         return -1;
     }
     SDL_GL_SetSwapInterval(0); /* don't block on vblank; frame cap paces us */
+
+    /* Texture filtering: PORT_FILTER=nearest keeps the crunchy PSX look;
+     * default is bilinear, which softens the low-res textures when scaled up. */
+    {
+        const char *fl = getenv("PORT_FILTER");
+        g_tex_filter = (fl && strcmp(fl, "nearest") == 0) ? GL_NEAREST : GL_LINEAR;
+    }
+    fprintf(stderr, "[host] render: %dx%d (scale %d), MSAA x%d, filter %s\n",
+            w * scale, h * scale, scale, g_msaa,
+            g_tex_filter == GL_LINEAR ? "linear" : "nearest");
 
     /* "All controllers": SDL ships built-in mappings + HIDAPI for the common
      * pads, and the community gamecontrollerdb.txt (bundled beside the exe, or
@@ -309,6 +347,7 @@ void hostVideoClear(unsigned char r, unsigned char g, unsigned char b)
     glLoadIdentity();
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
+    if (g_msaa > 0) glEnable(GL_MULTISAMPLE);
     glClearColor(r / 255.0f, g / 255.0f, b / 255.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 }
@@ -364,8 +403,11 @@ static GLuint decode_texture(int tpage, int clut)
     GLuint tex;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, g_tex_filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, g_tex_filter);
+    /* Clamp so bilinear sampling never wraps a page edge into the next texel. */
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     return tex;
 }

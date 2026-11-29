@@ -231,8 +231,24 @@ cmake --build port/build
 
 Run the executable from a folder containing the game's loose files (`FROGPSX.MWD`, the
 `.STR`/`.WAV` streams, etc.) — see `build/NTSC-U (USA)/files/`. CD paths like `cdrom:\...`
-are remapped to the working directory by the `libcd` shim. On Windows, `SDL2.dll` must sit
-beside `frogger-pc.exe` (the build copies it there automatically).
+are remapped to the working directory by the `libcd` shim. On Windows, `SDL2.dll` and
+`gamecontrollerdb.txt` must sit beside `frogger-pc.exe` (the build copies both there
+automatically).
+
+### Graphics / input options (env vars)
+
+| Var | Default | Effect |
+|-----|---------|--------|
+| `PORT_SCALE` | `3` | Internal render scale (supersamples the low-res PSX scene; 1 = native 320x240). |
+| `PORT_MSAA` | `4` | MSAA sample count for smooth polygon edges (0 = off; falls back if the driver can't). |
+| `PORT_FILTER` | `linear` | Texture filter: `linear` (softened) or `nearest` (crunchy PSX look). |
+| `PORT_FPS` | `60` | Frame cap: 60 = normal speed, 120 = ~2x (turbo), 0 = uncapped. F1 cycles at runtime. |
+| `SDL_GAMECONTROLLERCONFIG_FILE` | `gamecontrollerdb.txt` | Path to extra SDL controller mappings. |
+
+Controllers: SDL's built-in + HIDAPI mappings cover the common pads (Xbox, DualShock 4 /
+DualSense, Switch Pro), and the bundled community `gamecontrollerdb.txt` adds the long tail.
+Any recognised pad's face buttons, D-pad, left stick, shoulders and triggers are mapped to
+the PSX layout.
 
 ## The iterative build-fix workflow (how milestone 1 → compiles)
 
