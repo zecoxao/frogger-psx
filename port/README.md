@@ -287,10 +287,39 @@ page id): `0x6` memory-card check, `0x8` title menu, `0xb` select-level, `0x15` 
 
 What a long autopilot run confirms: boot → title → select-level → **in-level gameplay**
 (road/river rendered, frog, traffic, HUD lives, death/respawn) → game-over → back to title,
-looping for 90 s+ with no crash, music/SFX throughout. Note the autopilot plays *blind*
-(no traffic-gap timing), so the frog dies to traffic and the run doesn't *complete* levels —
-reliably clearing Frogger needs frame-perfect input the autopilot doesn't compute. Every
-subsystem renders and runs; only level completion is beyond blind tool-assist.
+looping for 90 s+ with no crash, music/SFX throughout. This blind autopilot does *not* time
+traffic gaps, so for actual play use the feedback bot below instead.
+
+### Feedback TAS bot (`PORT_TASBOT`)
+
+`PORT_TASBOT=1` enables a **state-reading** autopilot (`source/tasbot.c`) that actually plays
+the level instead of hopping blind. Being compiled into the game, it reads the live state each
+frame and plans every hop:
+
+- **Frog & grid** — `Frogs[0]` (world pos, grid cell, ready/jumping/dying mode, lives) and the
+  per-cell `Grid_squares` flags (SAFE land / WATER / DEADLY).
+- **Camera-correct movement** — it reads `Cameras[0].ca_frog_direction_vectors[]`, the *world*
+  vector each D-pad direction produces under the current camera, so "forward toward home" is
+  resolved correctly even across camera twists. Forward is captured at level start.
+- **Traffic & carriers** — it walks the live-entity list, estimates each entity's velocity from
+  frame-to-frame deltas (with a stale-slot-evicting tracker so constant car spawns don't leak),
+  and **predicts** positions a few frames ahead.
+- **Survival scoring** — each candidate cell is scored by how many frames it stays safe: a road
+  cell by the frames until a car next enters it (the hop must survive the whole land-and-pause
+  window, not just the landing instant); a water cell only if a carrier covers it *continuously*
+  across the landing window. It advances when forward is survivable, waits on a safe square for a
+  gap, or dodges laterally when the current square is about to be hit.
+- **Turtle dives** — a water carrier is only rideable if it's at the row surface (via world Y) and
+  isn't a turtle about to dive: it reads the turtle's own script timer
+  (`SCRIPT_INFO.si_registers[0] - si_timer`) and skips turtles with too little surface time left.
+
+`PORT_TASBOT_LOG=1` adds per-decision telemetry (`START`/`FWD`/`RIDE`/`WAIT`/`DODGE`/`DIE`, a
+one-time board-row dump, and nearby-entity dumps) through a host sink, since the game image has no
+`stderr`. Reach so far: it reliably clears the entire multi-lane **road** every attempt and boards
+the **river**, which is where it currently caps out — the five-row river of fast logs and
+diving-turtle packs demands frame-perfect carrier boarding on every hop, and the compounded
+per-hop risk means it reaches the first river rows but does not yet complete the combined
+road+river level. The road AI is solid; full river mastery is the open problem.
 
 ### GPU upscaling (the "DLSS" slot)
 

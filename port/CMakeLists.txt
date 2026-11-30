@@ -60,7 +60,7 @@ set(GAME_TU
     entlib scripts scripter playxa sound memcard ent_des ent_swp ent_sub ent_sky
     ent_org ent_jun ent_gen ent_for ent_cav ent_arn ent_vol hud score froguser
     tempopt effects xalist select model hsview froganim hsinput credits loadsave
-    particle water pause)
+    particle water pause tasbot)
 set(ENGINE_TU
     mr_anim mr_anim2 mr_anim3 mr_coll mr_debug mr_disp mr_file mr_font mr_frame
     mr_fx mr_input mr_light mr_math mr_mem mr_mesh mr_misc mr_mof mr_obj mr_ot

@@ -582,7 +582,8 @@ int hostVideoPump(void)
     /* PSX pad bits are active-low in PadRead; the game inverts. We hand out
      * the pressed-bit set and invert in PadRead(). */
     unsigned long autob = 0;
-    int auto_lvl = getenv("PORT_TAS") ? 3 : (getenv("PORT_AUTO") ? atoi(getenv("PORT_AUTO")) : 0);
+    int tasbot = getenv("PORT_TASBOT") != NULL;   /* feedback TAS: real state-reading play */
+    int auto_lvl = (getenv("PORT_TAS") || tasbot) ? 3 : (getenv("PORT_AUTO") ? atoi(getenv("PORT_AUTO")) : 0);
     if (auto_lvl > 0) {                  /* page-aware path into a level (TAS/auto) */
         extern int port_cur_page; static long pf = 0; pf++;
         static int last_page = -1, page_frames = 0;
@@ -603,12 +604,19 @@ int hostVideoPump(void)
          * frog forward (Up) with occasional Left/Right to exercise movement and
          * collision, so it progresses and doesn't idle back to the menu. */
         if (auto_lvl >= 3 && !is_menu) {
-            /* gentle, spaced hops so the frog has a chance to clear a lane
-             * between traffic rather than hopping straight into it. */
-            long ph = pf % 110;
-            if (ph < 3)        autob |= PB_UP;
-            else if (ph == 55) autob |= PB_UP;
-            else if (ph == 85) { if ((pf / 110) & 1) autob |= PB_LEFT; else autob |= PB_RIGHT; }
+            if (tasbot) {
+                /* Feedback TAS: the game-side planner reads frog/grid/traffic
+                 * state and returns the safe hop (or 0 to wait). */
+                extern unsigned long TasbotInput(void);
+                autob |= TasbotInput();
+            } else {
+                /* Blind PORT_TAS: gentle, spaced hops so the frog has a chance
+                 * to clear a lane between traffic rather than hopping into it. */
+                long ph = pf % 110;
+                if (ph < 3)        autob |= PB_UP;
+                else if (ph == 55) autob |= PB_UP;
+                else if (ph == 85) { if ((pf / 110) & 1) autob |= PB_LEFT; else autob |= PB_RIGHT; }
+            }
         }
     }
     g_pad_bits = controller_bits() | keyboard_bits() | autob;
@@ -616,6 +624,14 @@ int hostVideoPump(void)
 }
 
 unsigned long hostInputRead(void) { return g_pad_bits; }
+
+/* Telemetry sink for the game-side TAS bot (which can't reach stderr: its PSX
+ * <stdio.h> declares none). tag points at a string literal in the game image. */
+void hostTasLog(const char *tag, long a, long b, long c)
+{
+    if (getenv("PORT_TASBOT") && getenv("PORT_TASBOT_LOG"))
+        fprintf(stderr, "[tasbot] %-6s a=%ld b=%ld c=%ld\n", tag, a, b, c);
+}
 
 /* Begin a frame: set up a 2D ortho matching the PSX screen (y-down) and clear.
  * Called from PutDrawEnv. Primitives are then drawn in painter's order. */
@@ -862,6 +878,17 @@ void hostVideoPresent(void)
     if (!g_win) return;
     up_resolve();   /* upscale/sharpen the offscreen scene to the window (if enabled) */
     tas_capture();  /* TAS harness: one screenshot per distinct screen reached */
+    /* PORT_SHOT_EVERY=N with PORT_SHOT_DIR=<dir>: dump a numbered PPM every N
+     * presented frames, so a single run yields a time-lapse of the bot playing. */
+    if (getenv("PORT_SHOT_EVERY") && getenv("PORT_SHOT_DIR")) {
+        static long fc = 0; static int idx = 0;
+        int every = atoi(getenv("PORT_SHOT_EVERY")); if (every < 1) every = 60;
+        if ((fc++ % every) == 0) {
+            char path[512];
+            snprintf(path, sizeof path, "%s/shot_%03d.ppm", getenv("PORT_SHOT_DIR"), idx++);
+            host_screenshot_path(path);
+        }
+    }
     { static long fc=0; long want = getenv("PORT_SHOT_FRAME")?atol(getenv("PORT_SHOT_FRAME")):180;
       if (++fc == want) host_screenshot(); }
     /* PORT_SHOT_ON_PRIMS=N: capture the first frame whose OT drew > N prims */
