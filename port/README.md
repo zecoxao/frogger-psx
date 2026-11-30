@@ -276,6 +276,22 @@ DualSense, Switch Pro), and the bundled community `gamecontrollerdb.txt` adds th
 Any recognised pad's face buttons, D-pad, left stick, shoulders and triggers are mapped to
 the PSX layout.
 
+### TAS / end-to-end test harness (`PORT_TAS`)
+
+`PORT_TAS=<dir>` runs a page-aware autopilot that drives the frontend and into gameplay
+(`PORT_SKIP_FMV=1` skips the movies first), and dumps one screenshot of each distinct screen
+it reaches into `<dir>`, logging the page sequence. It's a quick way to exercise the whole
+flow and catch crashes/regressions. Confirmed screens (the `Option_page_info` index is the
+page id): `0x6` memory-card check, `0x8` title menu, `0xb` select-level, `0x15` GameMainloop
+(the actual level), `0xd` game-over, `0x10` high-score entry, `0x16` level-complete.
+
+What a long autopilot run confirms: boot → title → select-level → **in-level gameplay**
+(road/river rendered, frog, traffic, HUD lives, death/respawn) → game-over → back to title,
+looping for 90 s+ with no crash, music/SFX throughout. Note the autopilot plays *blind*
+(no traffic-gap timing), so the frog dies to traffic and the run doesn't *complete* levels —
+reliably clearing Frogger needs frame-perfect input the autopilot doesn't compute. Every
+subsystem renders and runs; only level completion is beyond blind tool-assist.
+
 ### GPU upscaling (the "DLSS" slot)
 
 `host_video.c` renders the scene into an offscreen framebuffer at an internal resolution and

@@ -582,30 +582,34 @@ int hostVideoPump(void)
     /* PSX pad bits are active-low in PadRead; the game inverts. We hand out
      * the pressed-bit set and invert in PadRead(). */
     unsigned long autob = 0;
-    if (getenv("PORT_AUTO")) {           /* page-aware path into a level */
+    int auto_lvl = getenv("PORT_TAS") ? 3 : (getenv("PORT_AUTO") ? atoi(getenv("PORT_AUTO")) : 0);
+    if (auto_lvl > 0) {                  /* page-aware path into a level (TAS/auto) */
         extern int port_cur_page; static long pf = 0; pf++;
         static int last_page = -1, page_frames = 0;
         if (port_cur_page != last_page) { last_page = port_cur_page; page_frames = 0; }
         else page_frames++;
-        /* 0x6 = main menu: tap Cross ~every 2.5s to advance into level select. */
-        if (port_cur_page == 0x6 && (pf % 150) < 5)
-            autob |= PB_CROSS;
-        /* 0x8 = select level: after settling, tap Cross periodically to confirm
-         * the highlighted level and drop into gameplay. PORT_AUTO=2 enables this
-         * leg; PORT_AUTO=1 stays on select-level. */
-        if (port_cur_page == 0x8 && atoi(getenv("PORT_AUTO")) >= 2 &&
-            page_frames >= 120 && (page_frames % 90) < 4)
-            autob |= PB_CROSS;
-        /* 0x10 = title/high-score "START RACE": tap Cross to begin. */
-        if (port_cur_page == 0x10 && atoi(getenv("PORT_AUTO")) >= 2 &&
-            page_frames >= 90 && (page_frames % 90) < 4)
-            autob |= PB_CROSS;
-        /* PORT_AUTO=3: once in gameplay (any other populated page), tap Up to
-         * hop the frog forward so it doesn't idle-timeout back to the menu. */
-        if (atoi(getenv("PORT_AUTO")) >= 3 &&
-            port_cur_page != 0x6 && port_cur_page != 0x8 && port_cur_page != 0xb &&
-            port_cur_page != 0x10 && (pf % 45) < 3)
-            autob |= PB_UP;
+        /* Known frontend screens (confirmed from TAS screenshots):
+         *   0x6 = "checking for memory cards" (boot, auto-advances)
+         *   0x8 = title menu (START RACE / OPTIONS) -- Cross picks START RACE
+         *   0xb = SELECT LEVEL -- Cross confirms the shown level -> gameplay
+         * On a menu page, tap Cross every ~1.5s once it has settled; also tap
+         * Start every ~3s as a fallback past any "press start" prompt. */
+        int is_menu = (port_cur_page == 0x6 || port_cur_page == 0x8 || port_cur_page == 0xb);
+        if (is_menu && auto_lvl >= 2 && page_frames >= 60) {
+            if ((page_frames % 90) < 3) autob |= PB_CROSS;
+            if ((page_frames % 180) == 45) autob |= PB_START;
+        }
+        /* Level 3: anything that isn't a known menu page is gameplay -- drive the
+         * frog forward (Up) with occasional Left/Right to exercise movement and
+         * collision, so it progresses and doesn't idle back to the menu. */
+        if (auto_lvl >= 3 && !is_menu) {
+            /* gentle, spaced hops so the frog has a chance to clear a lane
+             * between traffic rather than hopping straight into it. */
+            long ph = pf % 110;
+            if (ph < 3)        autob |= PB_UP;
+            else if (ph == 55) autob |= PB_UP;
+            else if (ph == 85) { if ((pf / 110) & 1) autob |= PB_LEFT; else autob |= PB_RIGHT; }
+        }
     }
     g_pad_bits = controller_bits() | keyboard_bits() | autob;
     return running;
@@ -803,11 +807,9 @@ int port_map_active;   /* set by RenderMap each frame the level map is drawn */
  * is not auto-paused by the "controller unplugged" check (whose cache is
  * normally primed by the menu flow the hook skips). */
 int port_hook_refresh_pads;
-static void host_screenshot(void)
+static void host_screenshot_path(const char *path)
 {
-    const char *path = getenv("PORT_SHOT"); if (!path) return;
-    fprintf(stderr, "[host] prims=%d sprt=%d tile=%d tpage=%d  tap_init=%d page=0x%x\n",
-            port_last_prims, port_cnt_sprt, port_cnt_tile, port_cnt_tpage, port_tap_ok, port_cur_page);
+    if (!path || !g_win) return;
     int ww, hh; SDL_GL_GetDrawableSize(g_win, &ww, &hh);
     unsigned char *px = (unsigned char*)malloc((size_t)ww*hh*3);
     if (!px) return;
@@ -823,10 +825,43 @@ static void host_screenshot(void)
     free(px);
 }
 
+static void host_screenshot(void)
+{
+    const char *path = getenv("PORT_SHOT"); if (!path) return;
+    fprintf(stderr, "[host] prims=%d sprt=%d tile=%d tpage=%d  tap_init=%d page=0x%x\n",
+            port_last_prims, port_cnt_sprt, port_cnt_tile, port_cnt_tpage, port_tap_ok, port_cur_page);
+    host_screenshot_path(path);
+}
+
+/* TAS harness: log every distinct screen (page id) the game reaches and dump one
+ * screenshot per screen, so a single scripted run documents the whole flow.
+ * Called from hostVideoPresent after the frame is drawn. */
+static void tas_capture(void)
+{
+    const char *dir = getenv("PORT_TAS");
+    if (!dir) return;
+    extern int port_cur_page;
+    static int seen[64]; static int nseen = 0; static int cur = -999, settle = 0;
+    /* Capture the first well-rendered frame of each distinct screen: wait for the
+     * page to settle and for real content (>=100 prims, past any LOADING frame). */
+    if (port_cur_page != cur) { cur = port_cur_page; settle = 0; }
+    else settle++;
+    if (settle < 4 || port_last_prims < 100) return;
+    int dup = 0; for (int i = 0; i < nseen; i++) if (seen[i] == port_cur_page) dup = 1;
+    if (dup || nseen >= 64) return;
+    seen[nseen++] = port_cur_page;
+    char path[512];
+    snprintf(path, sizeof path, "%s/scene_%02d_page0x%x.ppm", dir, nseen, port_cur_page);
+    fprintf(stderr, "[tas] scene %d: page 0x%x prims=%d sprt=%d -> %s\n",
+            nseen, port_cur_page, port_last_prims, port_cnt_sprt, path);
+    host_screenshot_path(path);
+}
+
 void hostVideoPresent(void)
 {
     if (!g_win) return;
     up_resolve();   /* upscale/sharpen the offscreen scene to the window (if enabled) */
+    tas_capture();  /* TAS harness: one screenshot per distinct screen reached */
     { static long fc=0; long want = getenv("PORT_SHOT_FRAME")?atol(getenv("PORT_SHOT_FRAME")):180;
       if (++fc == want) host_screenshot(); }
     /* PORT_SHOT_ON_PRIMS=N: capture the first frame whose OT drew > N prims */
