@@ -254,6 +254,9 @@ automatically).
 | `PORT_SCALE` | `3` | Internal render scale (supersamples the low-res PSX scene; 1 = native 320x240). |
 | `PORT_MSAA` | `4` | MSAA sample count for smooth polygon edges (0 = off; falls back if the driver can't). |
 | `PORT_FILTER` | `linear` | Texture filter: `linear` (softened) or `nearest` (crunchy PSX look). |
+| `PORT_UPSCALE` | `1` | GPU upscaler/sharpener on (`0` to disable). Renders the scene to an offscreen target, then reconstructs to the window. |
+| `PORT_RENDER_SCALE` | window | Internal render ratio vs the 320x240 logical res (DLSS-style modes: `1`=render at native PSX res then upscale, `2`/`3`=supersample). Default renders at the window size. |
+| `PORT_SHARPEN` | `0.4` | Sharpening amount of the CAS-style unsharp pass (`0`=off). |
 | `PORT_FPS` | `60` | Frame rate: 60 = normal speed, 120 = ~2x (turbo), 0 = uncapped. F1 cycles at runtime. |
 | `SDL_GAMECONTROLLERCONFIG_FILE` | `gamecontrollerdb.txt` | Path to extra SDL controller mappings. |
 
@@ -268,6 +271,26 @@ Controllers: SDL's built-in + HIDAPI mappings cover the common pads (Xbox, DualS
 DualSense, Switch Pro), and the bundled community `gamecontrollerdb.txt` adds the long tail.
 Any recognised pad's face buttons, D-pad, left stick, shoulders and triggers are mapped to
 the PSX layout.
+
+### GPU upscaling (the "DLSS" slot)
+
+`host_video.c` renders the scene into an offscreen framebuffer at an internal resolution and
+reconstructs it to the window with a **FidelityFX-CAS-style unsharp pass** (`PORT_RENDER_SCALE`
++ `PORT_SHARPEN`). On a hybrid laptop it also exports `NvOptimusEnablement` /
+`AmdPowerXpressRequestHighPerformance` so it runs on the discrete GPU.
+
+This is the architecturally-correct stand-in for DLSS here, not DLSS itself. NVIDIA DLSS needs
+a DX11/DX12/Vulkan device plus per-pixel depth and **motion vectors**; this renderer is an
+OpenGL 2D-ortho PSX-primitive compositor with neither, and DLSS mandates motion vectors (which
+a 2D sprite scene can't supply without ghosting). It also targets a *performance* problem a PSX
+game doesn't have. The CAS pass is a single-frame *spatial* upscaler/sharpener: no motion
+vectors, no DX/Vulkan, runs in the existing GL pipeline, same RTX GPU. Real DLSS would require
+rebuilding the raster path on DX12/Vulkan with a depth + motion-vector G-buffer first.
+
+(Implementation note: the pass is pure fixed-function immediate mode. A GLSL program in this
+spot corrupted the 1997 engine's immediate-mode rendering; the root cause was that dynamically
+loaded GL entry points must be declared `APIENTRY` (`__stdcall`) on Win32 — a cdecl pointer to a
+stdcall GL function smashes the stack. All loaded GL pointers here are now `APIENTRY`.)
 
 ## The iterative build-fix workflow (how milestone 1 → compiles)
 

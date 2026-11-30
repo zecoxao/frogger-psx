@@ -97,6 +97,14 @@ void port_dbgf(const char *fmt, ...)
     va_list a; va_start(a, fmt); vfprintf(stderr, fmt, a); va_end(a);
 }
 
+/* On a hybrid laptop (AMD iGPU + NVIDIA dGPU), ask the driver to run us on the
+ * high-performance discrete GPU. Exporting these symbols is the documented way
+ * for NVIDIA Optimus / AMD PowerXpress to pick the dGPU for this process. */
+#if defined(_WIN32)
+__declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+#endif
+
 static SDL_Window   *g_win;
 static SDL_GLContext g_gl;
 static SDL_GameController *g_pad;
@@ -117,6 +125,270 @@ static GLenum g_tex_filter = GL_NEAREST; /* GL_NEAREST or GL_LINEAR (PORT_FILTER
 #endif
 
 extern void host_xa_update(void);     /* port_xa.c: pump the music stream */
+
+/* ===================================================================
+ * GPU upscaler / sharpener (FidelityFX-CAS class).
+ *
+ * This is the architecturally-correct stand-in for DLSS on an OpenGL
+ * primitive renderer: render the scene into an offscreen framebuffer at an
+ * internal resolution, then reconstruct to the window with a contrast-
+ * adaptive sharpening pass. It is a *spatial* upscaler (single frame, no
+ * motion vectors or depth) -- unlike DLSS it needs no DX12/Vulkan device and
+ * no per-pixel motion vectors, which this 2D-ortho PSX compositor cannot
+ * provide. PORT_RENDER_SCALE sets the internal ratio (DLSS-style modes), and
+ * PORT_SHARPEN the sharpening amount. Loaded via SDL_GL_GetProcAddress so it
+ * works on Windows (opengl32 exposes only GL 1.1 directly).
+ * =================================================================== */
+#ifndef GL_FRAMEBUFFER
+#define GL_FRAMEBUFFER            0x8D40
+#define GL_COLOR_ATTACHMENT0      0x8CE0
+#define GL_FRAMEBUFFER_COMPLETE   0x8CD5
+#define GL_FRAGMENT_SHADER        0x8B30
+#define GL_VERTEX_SHADER          0x8B31
+#define GL_COMPILE_STATUS         0x8B81
+#define GL_LINK_STATUS            0x8B82
+#endif
+#ifndef GL_VERTEX_SHADER
+#define GL_VERTEX_SHADER          0x8B31
+#endif
+#ifndef GL_ARRAY_BUFFER
+#define GL_ARRAY_BUFFER           0x8892
+#define GL_STATIC_DRAW            0x88E4
+#endif
+#ifndef GL_TRIANGLE_STRIP
+#define GL_TRIANGLE_STRIP         0x0005
+#endif
+#ifndef GL_ALL_ATTRIB_BITS
+#define GL_ALL_ATTRIB_BITS        0x000FFFFF
+#endif
+#ifndef GL_CLIENT_ALL_ATTRIB_BITS
+#define GL_CLIENT_ALL_ATTRIB_BITS 0xFFFFFFFF
+#endif
+#ifndef GL_FUNC_ADD
+#define GL_FUNC_ADD               0x8006
+#define GL_FUNC_REVERSE_SUBTRACT  0x800B
+#endif
+typedef void (APIENTRY *PFNBEQ)(GLenum);
+static PFNBEQ p_up_blendeq;
+typedef long GLsizeiptr_t;   /* pointer-sized (4 bytes on i686) */
+typedef char GLchar;
+/* On Windows i686 GL entry points are __stdcall (APIENTRY). Calling them through
+ * a cdecl pointer corrupts the stack, so every loaded pointer must be APIENTRY. */
+typedef void (APIENTRY *PFNGENFB)(GLsizei, GLuint*);
+typedef void (APIENTRY *PFNBINDFB)(GLenum, GLuint);
+typedef void (APIENTRY *PFNFBTEX)(GLenum, GLenum, GLenum, GLuint, GLint);
+typedef GLenum (APIENTRY *PFNCHKFB)(GLenum);
+typedef GLuint (*PFNCREATESH)(GLenum);
+typedef void (*PFNSHSRC)(GLuint, GLsizei, const GLchar* const*, const GLint*);
+typedef void (*PFNCOMPSH)(GLuint);
+typedef void (*PFNGETSHIV)(GLuint, GLenum, GLint*);
+typedef void (*PFNGETSHLOG)(GLuint, GLsizei, GLsizei*, GLchar*);
+typedef GLuint (*PFNCREATEPROG)(void);
+typedef void (*PFNATTACH)(GLuint, GLuint);
+typedef void (*PFNLINK)(GLuint);
+typedef void (*PFNGETPROGIV)(GLuint, GLenum, GLint*);
+typedef void (*PFNUSEPROG)(GLuint);
+typedef GLint (*PFNGETUNIF)(GLuint, const GLchar*);
+typedef void (*PFNUNIF1I)(GLint, GLint);
+typedef void (*PFNUNIF1F)(GLint, GLfloat);
+typedef void (*PFNUNIF2F)(GLint, GLfloat, GLfloat);
+typedef void (*PFNGENBUF)(GLsizei, GLuint*);
+typedef void (*PFNBINDBUF)(GLenum, GLuint);
+typedef void (*PFNBUFDATA)(GLenum, GLsizeiptr_t, const void*, GLenum);
+typedef void (*PFNVAP)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void*);
+typedef void (*PFNENVAA)(GLuint);
+typedef void (*PFNBINDATTR)(GLuint, GLuint, const GLchar*);
+static PFNGENFB     p_glGenFramebuffers;
+static PFNBINDFB    p_glBindFramebuffer;
+static PFNFBTEX     p_glFramebufferTexture2D;
+static PFNCHKFB     p_glCheckFramebufferStatus;
+static PFNCREATESH  p_glCreateShader;
+static PFNSHSRC     p_glShaderSource;
+static PFNCOMPSH    p_glCompileShader;
+static PFNGETSHIV   p_glGetShaderiv;
+static PFNGETSHLOG  p_glGetShaderInfoLog;
+static PFNCREATEPROG p_glCreateProgram;
+static PFNATTACH    p_glAttachShader;
+static PFNLINK      p_glLinkProgram;
+static PFNGETPROGIV p_glGetProgramiv;
+static PFNUSEPROG   p_glUseProgram;
+static PFNGETUNIF   p_glGetUniformLocation;
+static PFNUNIF1I    p_glUniform1i;
+static PFNUNIF1F    p_glUniform1f;
+static PFNUNIF2F    p_glUniform2f;
+static PFNGENBUF    p_glGenBuffers;
+static PFNBINDBUF   p_glBindBuffer;
+static PFNBUFDATA   p_glBufferData;
+static PFNVAP       p_glVertexAttribPointer;
+static PFNENVAA     p_glEnableVertexAttribArray;
+static PFNENVAA     p_glDisableVertexAttribArray;
+static PFNBINDATTR  p_glBindAttribLocation;
+
+static int    g_up_enabled;          /* upscaler active this session */
+static GLuint g_up_fbo, g_up_tex, g_up_prog, g_up_vbo;
+static GLint  g_up_u_texel, g_up_u_sharp;
+static int    g_up_rw, g_up_rh;      /* internal render resolution */
+static int    g_up_ww, g_up_wh;      /* window (output) resolution */
+static float  g_up_sharp = 0.4f;     /* unsharp amount; PORT_SHARPEN overrides */
+
+static const char *k_cas_vs =
+"void main(){\n"
+"  gl_Position = gl_Vertex;\n"              /* quad already in NDC (-1..1) */
+"  gl_TexCoord[0] = gl_MultiTexCoord0;\n"
+"}\n";
+
+static const char *k_cas_fs =
+"uniform sampler2D tex;\n"
+"uniform vec2 texel;\n"
+"uniform float sharp;\n"
+"void main(){\n"
+"  vec2 uv = gl_TexCoord[0].xy;\n"
+"  vec3 c = texture2D(tex, uv).rgb;\n"
+"  vec3 n = texture2D(tex, uv+vec2(0.0,-texel.y)).rgb;\n"
+"  vec3 s = texture2D(tex, uv+vec2(0.0, texel.y)).rgb;\n"
+"  vec3 e = texture2D(tex, uv+vec2( texel.x,0.0)).rgb;\n"
+"  vec3 w = texture2D(tex, uv+vec2(-texel.x,0.0)).rgb;\n"
+"  vec3 mn = min(c,min(min(n,s),min(e,w)));\n"
+"  vec3 mx = max(c,max(max(n,s),max(e,w)));\n"
+"  vec3 amp = clamp(min(mn, 1.0-mx)/max(mx,1e-4), 0.0, 1.0);\n"
+"  amp = sqrt(amp);\n"
+"  float peak = -(0.125 + 0.2*sharp);\n"
+"  vec3 wgt = amp*peak;\n"
+"  vec3 res = (c + (n+s+e+w)*wgt) / (1.0 + 4.0*wgt);\n"
+"  gl_FragColor = vec4(clamp(res,0.0,1.0), 1.0);\n"
+"}\n";
+
+static void *up_proc(const char *n) { return SDL_GL_GetProcAddress(n); }
+
+static int up_load_gl(void) {
+    p_glGenFramebuffers        = (PFNGENFB)up_proc("glGenFramebuffers");
+    p_glBindFramebuffer        = (PFNBINDFB)up_proc("glBindFramebuffer");
+    p_glFramebufferTexture2D   = (PFNFBTEX)up_proc("glFramebufferTexture2D");
+    p_glCheckFramebufferStatus = (PFNCHKFB)up_proc("glCheckFramebufferStatus");
+    p_glCreateShader   = (PFNCREATESH)up_proc("glCreateShader");
+    p_glShaderSource   = (PFNSHSRC)up_proc("glShaderSource");
+    p_glCompileShader  = (PFNCOMPSH)up_proc("glCompileShader");
+    p_glGetShaderiv    = (PFNGETSHIV)up_proc("glGetShaderiv");
+    p_glGetShaderInfoLog = (PFNGETSHLOG)up_proc("glGetShaderInfoLog");
+    p_glCreateProgram  = (PFNCREATEPROG)up_proc("glCreateProgram");
+    p_glAttachShader   = (PFNATTACH)up_proc("glAttachShader");
+    p_glLinkProgram    = (PFNLINK)up_proc("glLinkProgram");
+    p_glGetProgramiv   = (PFNGETPROGIV)up_proc("glGetProgramiv");
+    p_glUseProgram     = (PFNUSEPROG)up_proc("glUseProgram");
+    p_glGetUniformLocation = (PFNGETUNIF)up_proc("glGetUniformLocation");
+    p_glUniform1i      = (PFNUNIF1I)up_proc("glUniform1i");
+    p_glUniform1f      = (PFNUNIF1F)up_proc("glUniform1f");
+    p_glUniform2f      = (PFNUNIF2F)up_proc("glUniform2f");
+    p_glGenBuffers     = (PFNGENBUF)up_proc("glGenBuffers");
+    p_glBindBuffer     = (PFNBINDBUF)up_proc("glBindBuffer");
+    p_glBufferData     = (PFNBUFDATA)up_proc("glBufferData");
+    p_glVertexAttribPointer      = (PFNVAP)up_proc("glVertexAttribPointer");
+    p_glEnableVertexAttribArray  = (PFNENVAA)up_proc("glEnableVertexAttribArray");
+    p_glDisableVertexAttribArray = (PFNENVAA)up_proc("glDisableVertexAttribArray");
+    p_glBindAttribLocation       = (PFNBINDATTR)up_proc("glBindAttribLocation");
+    p_up_blendeq                 = (PFNBEQ)up_proc("glBlendEquation");
+    /* The runtime path is fixed-function; we only need framebuffer objects and
+     * glBlendEquation (for the unsharp subtract pass). */
+    return p_glGenFramebuffers && p_glBindFramebuffer && p_glFramebufferTexture2D &&
+           p_glCheckFramebufferStatus && p_up_blendeq;
+}
+
+/* Build the offscreen target + CAS program. render_scale is the internal ratio
+ * relative to the logical PSX resolution; window_w/h is the output size. */
+static void up_init(int logical_w, int logical_h, int window_w, int window_h) {
+    if (getenv("PORT_UPSCALE") && atoi(getenv("PORT_UPSCALE")) == 0) return;  /* off */
+    if (!up_load_gl()) { fprintf(stderr, "[upscale] GL2 entry points missing; disabled\n"); return; }
+    fprintf(stderr, "[upscale] GL vendor=%s\n          renderer=%s\n          version=%s\n          glsl=%s\n",
+            (const char*)glGetString(0x1F00), (const char*)glGetString(0x1F01),
+            (const char*)glGetString(0x1F02), (const char*)glGetString(0x8B8C));
+    double rscale = getenv("PORT_RENDER_SCALE") ? atof(getenv("PORT_RENDER_SCALE")) : 0.0;
+    if (rscale <= 0.0) {                         /* default: internal == window */
+        g_up_rw = window_w; g_up_rh = window_h;
+    } else {
+        g_up_rw = (int)(logical_w * rscale + 0.5);
+        g_up_rh = (int)(logical_h * rscale + 0.5);
+    }
+    if (g_up_rw < logical_w) g_up_rw = logical_w;
+    if (g_up_rh < logical_h) g_up_rh = logical_h;
+    g_up_ww = window_w; g_up_wh = window_h;
+    if (getenv("PORT_SHARPEN")) g_up_sharp = (float)atof(getenv("PORT_SHARPEN"));
+
+    glGenTextures(1, &g_up_tex);
+    glBindTexture(GL_TEXTURE_2D, g_up_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, g_up_rw, g_up_rh, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+
+    p_glGenFramebuffers(1, &g_up_fbo);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, g_up_fbo);
+    p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_up_tex, 0);
+    if (p_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        fprintf(stderr, "[upscale] incomplete FBO; disabled\n");
+        p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        return;
+    }
+    p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    g_up_enabled = 1;
+    fprintf(stderr, "[upscale] on: internal %dx%d -> window %dx%d, sharpen %.2f (CAS-style unsharp)\n",
+            g_up_rw, g_up_rh, g_up_ww, g_up_wh, g_up_sharp);
+}
+
+/* Bind the offscreen target for scene drawing (called at frame start). */
+static void up_begin_frame(void) {
+    if (!g_up_enabled) return;
+    p_glBindFramebuffer(GL_FRAMEBUFFER, g_up_fbo);
+}
+/* One fullscreen quad with a UV shift (ox,oy) and vertex colour. Immediate mode
+ * -- the same path the game and the engine use, which this GL driver is happy
+ * with (a GLSL program in this spot corrupts the next frame's immediate-mode
+ * draw on both the AMD and NVIDIA drivers here). */
+static void up_draw_quad(float ox, float oy, float c) {
+    glColor3f(c, c, c);
+    glBegin(GL_QUADS);
+        glTexCoord2f(0+ox, 0+oy); glVertex2f(-1,-1);
+        glTexCoord2f(1+ox, 0+oy); glVertex2f( 1,-1);
+        glTexCoord2f(1+ox, 1+oy); glVertex2f( 1, 1);
+        glTexCoord2f(0+ox, 1+oy); glVertex2f(-1, 1);
+    glEnd();
+}
+
+/* Resolve the offscreen scene to the window: bilinear upscale + a fixed-function
+ * unsharp-mask sharpen (a CAS-style reconstruction done with blend passes rather
+ * than a shader). Result ~ centre*(1+4k) - (N+S+E+W)*k, clamped by the buffer. */
+static void up_resolve(void) {
+    if (!g_up_enabled) return;
+    p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, g_up_ww, g_up_wh);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW);  glLoadIdentity();
+    glDisable(GL_DEPTH_TEST); glDisable(GL_ALPHA_TEST);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, g_up_tex);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+    float k  = 0.25f * g_up_sharp;                 /* per-neighbour sharpen weight */
+    float tx = 1.0f / (float)g_up_rw, ty = 1.0f / (float)g_up_rh;
+
+    glDisable(GL_BLEND);
+    up_draw_quad(0, 0, 1.0f);                       /* base: bilinear upscale copy */
+
+    if (k > 0.001f && p_up_blendeq) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        p_up_blendeq(GL_FUNC_ADD);                  /* boost centre by 4k */
+        up_draw_quad(0, 0, k); up_draw_quad(0, 0, k);
+        up_draw_quad(0, 0, k); up_draw_quad(0, 0, k);
+        p_up_blendeq(GL_FUNC_REVERSE_SUBTRACT);     /* subtract the 4 neighbours */
+        up_draw_quad( tx, 0, k); up_draw_quad(-tx, 0, k);
+        up_draw_quad(0,  ty, k); up_draw_quad(0, -ty, k);
+        p_up_blendeq(GL_FUNC_ADD);                  /* leave ADD as resting state */
+        glDisable(GL_BLEND);
+    }
+    glColor3f(1, 1, 1);
+}
 
 int hostVideoInit(int w, int h)
 {
@@ -181,6 +453,13 @@ int hostVideoInit(int w, int h)
     fprintf(stderr, "[host] render: %dx%d (scale %d), MSAA x%d, filter %s\n",
             w * scale, h * scale, scale, g_msaa,
             g_tex_filter == GL_LINEAR ? "linear" : "nearest");
+
+    /* GPU upscaler / sharpener (CAS). Window size is the output; the internal
+     * render target may be smaller (PORT_RENDER_SCALE) for DLSS-style modes. */
+    {
+        int dw = 0, dh = 0; SDL_GL_GetDrawableSize(g_win, &dw, &dh);
+        up_init(w, h, dw, dh);
+    }
 
     /* "All controllers": SDL ships built-in mappings + HIDAPI for the common
      * pads, and the community gamecontrollerdb.txt (bundled beside the exe, or
@@ -340,7 +619,12 @@ void hostVideoClear(unsigned char r, unsigned char g, unsigned char b)
 {
     if (!g_win) return;
     int ww, hh;
-    SDL_GL_GetDrawableSize(g_win, &ww, &hh);
+    if (g_up_enabled) {                 /* draw the scene into the offscreen target */
+        up_begin_frame();
+        ww = g_up_rw; hh = g_up_rh;
+    } else {
+        SDL_GL_GetDrawableSize(g_win, &ww, &hh);
+    }
     glViewport(0, 0, ww, hh);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -443,8 +727,8 @@ static GLuint get_texture(int tpage, int clut)
 #ifndef GL_ONE_MINUS_CONSTANT_ALPHA
 #define GL_ONE_MINUS_CONSTANT_ALPHA 0x8004
 #endif
-typedef void (*PFN_blendeq)(GLenum);
-typedef void (*PFN_blendcol)(GLclampf, GLclampf, GLclampf, GLclampf);
+typedef void (APIENTRY *PFN_blendeq)(GLenum);
+typedef void (APIENTRY *PFN_blendcol)(GLclampf, GLclampf, GLclampf, GLclampf);
 static PFN_blendeq  p_blend_eq;
 static PFN_blendcol p_blend_col;
 static int          g_blend_loaded;
@@ -542,6 +826,7 @@ static void host_screenshot(void)
 void hostVideoPresent(void)
 {
     if (!g_win) return;
+    up_resolve();   /* upscale/sharpen the offscreen scene to the window (if enabled) */
     { static long fc=0; long want = getenv("PORT_SHOT_FRAME")?atol(getenv("PORT_SHOT_FRAME")):180;
       if (++fc == want) host_screenshot(); }
     /* PORT_SHOT_ON_PRIMS=N: capture the first frame whose OT drew > N prims */

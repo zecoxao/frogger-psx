@@ -376,11 +376,51 @@ MR_VOID	XAUpdate(MR_VOID)
 		return;
 
 #ifndef __mips__
-	// PC port: XA/CD-streamed music is not implemented, and the command queue is
-	// normally drained by CD completion callbacks which never fire on the host.
-	// Drain it here so waiters (e.g. XAShutdown's loop) don't spin forever.
-	xa_command_count = 0;
+	// PC port: the PSX CD completion callbacks never fire on the host, so drive
+	// the host CD-XA music player (port_xa.c) straight from the command queue.
+	// This also keeps XAShutdown's drain loop from spinning forever.
+	{
+	extern void host_xa_play(int track, int channel, int loop);
+	extern void host_xa_stop(void);
+	extern void host_xa_set_channel(int channel);
+	extern void host_xa_pause(int paused);
+
+	while (xa_command_count > 0)
+		{
+		XA_COMMAND*	hc;
+		xa_execute_index++;
+		if (xa_execute_index == XA_MAX_COMMANDS)
+			xa_execute_index = 0;
+		hc = &xa_command_list[xa_execute_index];
+		switch (hc->xc_command_id)
+			{
+			case XACOM_PLAY:
+				host_xa_play(	(int)(hc->xc_command_param & 0x7fff),
+								(int)xa_filter.chan,
+								(hc->xc_command_param & XA_DEF_NO_LOOPING) ? 0 : 1);
+				xa_reading_cd = TRUE;
+				break;
+			case XACOM_CHANNEL:
+				xa_filter.chan = hc->xc_command_param;
+				host_xa_set_channel((int)hc->xc_command_param);
+				break;
+			case XACOM_PAUSE:
+				host_xa_pause(1);
+				break;
+			case XACOM_RESUME:
+				host_xa_pause(0);
+				break;
+			case XACOM_STOP:
+				host_xa_stop();
+				xa_reading_cd = FALSE;
+				break;
+			default:
+				break;
+			}
+		xa_command_count--;
+		}
 	return;
+	}
 #endif
 
 	// Act on the last command status
