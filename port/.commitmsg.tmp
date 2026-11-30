@@ -1,0 +1,16 @@
+port: FMV playback (MDEC movies via ffmpeg -> MJPEG/WAV + stb_image)
+
+The host has no MDEC decoder, so the PSX .STR movies (HASLOGO, INTRO, OUTRO,
+CREDITS) are pre-decoded offline with ffmpeg's native psxstr/mdec support into
+MJPEG frame streams + WAV audio (port/tools/decode_fmv.sh). port_fmv.c then:
+- parses the .mjpeg (concatenated JPEG frames), decodes each with stb_image,
+- hands the RGB frame to host_video for a letterboxed fullscreen present,
+- paces at 15 fps, plays the .wav through the SDL mix callback (host_fmv_mix),
+- skips on Start / Cross / Esc. PORT_SKIP_FMV bypasses movies (TAS / fast boot).
+
+stream.c's Play_stream() host branch now calls host_fmv_play() instead of
+returning immediately. host_video.c gains hostFmvDrawFrame / hostFmvPumpQuit.
+stb_image.h vendored (gitignore now only excludes third_party/SDL2).
+
+Verified on Windows: the Hasbro/Frogger intro movie decodes and displays
+correctly (letterboxed), game continues to the menu afterwards.

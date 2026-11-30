@@ -62,7 +62,7 @@ stdout.txt
 /port/build/
 /port/build-win/
 # Vendored MinGW i686 SDL2 for the Windows build (fetched by build-windows.ps1)
-/port/third_party/
+/port/third_party/SDL2/
 
 # Extracted game data (copyrighted -- bring your own disc; not distributed)
 /files/

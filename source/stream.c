@@ -77,11 +77,13 @@ MR_BOOL	Play_stream(MR_ULONG	ps_stream_id)
 	MR_BOOL		ps_quit = FALSE;
 
 #ifndef __mips__
-	/* PC port: FMV/XA streaming (MDEC decode + CD ring buffer) is not wired yet.
-	 * Skip playback so the game advances to the menu/game render path instead of
-	 * deadlocking in the decode loop (which has no VSync). FMV is a later item. */
-	(void)ps_stream_id;
-	return FALSE;
+	/* PC port: the PSX MDEC/CD ring-buffer decode loop can't run on the host, so
+	 * play the movie through the host FMV player (port_fmv.c), which uses the
+	 * ffmpeg-decoded MJPEG+WAV assets. Returns TRUE if the player skipped it. */
+	{
+	extern int host_fmv_play(const char *filename);
+	return host_fmv_play(str_info[ps_stream_id].str_filename);
+	}
 #endif
 
 #ifdef	PSX_CD_STREAMS

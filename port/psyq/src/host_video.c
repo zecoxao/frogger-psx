@@ -899,3 +899,64 @@ void hostVideoPresent(void)
         }
     }
 }
+
+/* ================= FMV display (port_fmv.c drives this) ================= */
+static GLuint g_fmv_tex;
+
+/* Upload an RGB frame and present it letterboxed to the window. */
+void hostFmvDrawFrame(const unsigned char *rgb, int fw, int fh)
+{
+    if (!g_win || fw <= 0 || fh <= 0) return;
+    if (g_up_enabled && p_glBindFramebuffer) p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    int ww, wh; SDL_GL_GetDrawableSize(g_win, &ww, &wh);
+    glViewport(0, 0, ww, wh);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity();
+    glOrtho(0.0, (double)ww, (double)wh, 0.0, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_ALPHA_TEST);
+    glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+    if (!g_fmv_tex) glGenTextures(1, &g_fmv_tex);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, g_fmv_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, fw, fh, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glColor3f(1, 1, 1);
+    /* letterbox: fit fw:fh inside ww:wh */
+    double ia = (double)fw / fh, sa = (double)ww / wh;
+    int dw, dh;
+    if (ia > sa) { dw = ww; dh = (int)(ww / ia + 0.5); }
+    else         { dh = wh; dw = (int)(wh * ia + 0.5); }
+    int ox = (ww - dw) / 2, oy = (wh - dh) / 2;
+    glBegin(GL_QUADS);
+        glTexCoord2f(0, 0); glVertex2i(ox,      oy);
+        glTexCoord2f(1, 0); glVertex2i(ox + dw, oy);
+        glTexCoord2f(1, 1); glVertex2i(ox + dw, oy + dh);
+        glTexCoord2f(0, 1); glVertex2i(ox,      oy + dh);
+    glEnd();
+    { static int fc = 0; fc++;
+      if (getenv("PORT_FMV_SHOT") && fc == atoi(getenv("PORT_FMV_SHOT"))) host_screenshot(); }
+    SDL_GL_SwapWindow(g_win);
+}
+
+/* Poll events during FMV; 0 = keep playing, 1 = skip, 2 = window closed. */
+int hostFmvPumpQuit(void)
+{
+    SDL_Event e; int q = 0;
+    while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_QUIT) q = 2;
+        else if (e.type == SDL_KEYDOWN) {
+            SDL_Scancode s = e.key.keysym.scancode;
+            if (s == SDL_SCANCODE_RETURN || s == SDL_SCANCODE_X || s == SDL_SCANCODE_ESCAPE) q = 1;
+        } else if (e.type == SDL_CONTROLLERBUTTONDOWN) {
+            if (e.cbutton.button == SDL_CONTROLLER_BUTTON_START ||
+                e.cbutton.button == SDL_CONTROLLER_BUTTON_A) q = 1;
+        } else if (e.type == SDL_CONTROLLERDEVICEADDED && !g_pad) {
+            g_pad = SDL_GameControllerOpen(e.cdevice.which);
+        }
+    }
+    return q;
+}

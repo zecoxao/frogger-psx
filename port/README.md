@@ -22,8 +22,12 @@ sudo apt install -y gcc-multilib cmake ninja-build libsdl2-dev:i386 libgl1-mesa-
 python3 port/tools/extract_iso.py /path/to/Frogger.bin files
 # ...and the CD-XA music streams (raw sectors, one per tune file)
 for n in 1 2 3 4 5; do python3 port/tools/extract_xa.py /path/to/Frogger.bin files L_TUNES$n.STR; done
+# ...and the FMV movies (extract raw, then pre-decode with ffmpeg to MJPEG+WAV)
+mkdir -p files/fmv
+for m in HASLOGO INTRO OUTRO CREDITS; do python3 port/tools/extract_xa.py /path/to/Frogger.bin files/fmv $m.STR; done
+port/tools/decode_fmv.sh files/fmv        # needs ffmpeg; produces files/fmv/*.mjpeg + *.wav
 
-# 4. run (reads files/FROGPSX.MWD and the L_TUNES*.STR)
+# 4. run (reads files/FROGPSX.MWD, the L_TUNES*.STR, and files/fmv/*)
 ./run.sh
 ```
 

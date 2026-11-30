@@ -23,6 +23,7 @@
 extern void host_xa_init(void);
 extern void host_xa_set_output_rate(int rate);
 extern void host_xa_mix(short *out, int frames);
+extern void host_fmv_mix(short *out, int frames);   /* movie audio (port_fmv.c) */
 
 #define OUT_FREQ   44100
 #define SPU_RAM_SZ (512*1024)
@@ -117,6 +118,7 @@ static void mix(void *ud, Uint8 *stream, int len)
         out[i*2] = (short)l; out[i*2+1] = (short)r;
     }
     host_xa_mix(out, frames);             /* add CD-XA music on top of the SPU */
+    host_fmv_mix(out, frames);            /* add FMV audio while a movie plays */
     if (g_dump) fwrite(stream, 1, len, g_dump);
 }
 

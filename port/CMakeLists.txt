@@ -114,8 +114,10 @@ add_library(porthost STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/host_video.c
     ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/port_cd.c
     ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/port_audio.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/port_xa.c)
-target_include_directories(porthost PRIVATE ${SDL2_INCLUDE_DIR})
+    ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/port_xa.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/psyq/src/port_fmv.c)
+target_include_directories(porthost PRIVATE ${SDL2_INCLUDE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party)   # stb_image.h for port_fmv.c
 target_compile_options(porthost PRIVATE -w)
 
 # Embedded baked binaries (frogpsx_mwi / card_image). Pass the repo root to the
