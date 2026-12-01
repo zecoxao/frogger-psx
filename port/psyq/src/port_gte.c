@@ -146,12 +146,23 @@ static long  g_mac0;                        /* nclip / opz result    */
 static long  g_otz;                         /* average z             */
 static unsigned char g_r, g_gg, g_b, g_cd;  /* RGB register          */
 
+/* Per-vertex near-plane flag: set when a projected vertex is at/behind the near
+ * plane. The port does no near-plane polygon clipping, so a triangle with such a
+ * vertex projects it to a saturated screen corner and draws a huge stretched
+ * sliver (the "bar of light"). gte_rtpt/gte_rtps accumulate this per triangle and
+ * gte_nclip culls it, which every mesh emitter already honours (nclip <= 0). */
+static int g_vtx_near;      /* last projected vertex crossed the near plane */
+static int g_tri_near;      /* any vertex of the current triangle did */
+static int g_nearz = -1;    /* near-plane z (PORT_NEARZ); <1 culls behind-camera */
+
 static void gte_project(short vx, short vy, short vz, short *osx, short *osy, long *oz)
 {
     long x =((long)g_rot.m[0][0]*vx+(long)g_rot.m[0][1]*vy+(long)g_rot.m[0][2]*vz)>>SH;
     long y =((long)g_rot.m[1][0]*vx+(long)g_rot.m[1][1]*vy+(long)g_rot.m[1][2]*vz)>>SH;
     long z =((long)g_rot.m[2][0]*vx+(long)g_rot.m[2][1]*vy+(long)g_rot.m[2][2]*vz)>>SH;
     x += g_tx; y += g_ty; z += g_tz;
+    if (g_nearz < 0) { const char *e = getenv("PORT_NEARZ"); g_nearz = e ? atoi(e) : 1; }
+    g_vtx_near = (z < g_nearz);             /* at/behind the near plane */
     if (z < 1) z = 1;                       /* avoid div0 / behind camera */
     {   /* PSX GTE saturates screen XY to [-0x400,0x3ff] (sets FLAG) rather than
          * wrapping. Without this, polys straddling the near plane overflow the
@@ -177,14 +188,15 @@ void gte_ldv3(SVECTOR *a, SVECTOR *b, SVECTOR *c)
 { gte_ldv0(a); gte_ldv1(b); gte_ldv2(c); }
 
 void gte_rtps(void)   /* transform V0, push one onto the FIFOs */
-{ short sx,sy; long z; gte_project(g_vx[0],g_vy[0],g_vz[0],&sx,&sy,&z); sxy_push(sx,sy); sz_push(z); }
+{ short sx,sy; long z; gte_project(g_vx[0],g_vy[0],g_vz[0],&sx,&sy,&z); g_tri_near=g_vtx_near; sxy_push(sx,sy); sz_push(z); }
 
 void gte_rtpt(void)   /* transform V0,V1,V2 -> fill the 3-deep FIFO */
 {
     long z;
-    gte_project(g_vx[0],g_vy[0],g_vz[0], &g_sx[0],&g_sy[0], &z); g_sz[1]=z;
-    gte_project(g_vx[1],g_vy[1],g_vz[1], &g_sx[1],&g_sy[1], &z); g_sz[2]=z;
-    gte_project(g_vx[2],g_vy[2],g_vz[2], &g_sx[2],&g_sy[2], &z); g_sz[3]=z;
+    g_tri_near = 0;
+    gte_project(g_vx[0],g_vy[0],g_vz[0], &g_sx[0],&g_sy[0], &z); g_sz[1]=z; g_tri_near|=g_vtx_near;
+    gte_project(g_vx[1],g_vy[1],g_vz[1], &g_sx[1],&g_sy[1], &z); g_sz[2]=z; g_tri_near|=g_vtx_near;
+    gte_project(g_vx[2],g_vy[2],g_vz[2], &g_sx[2],&g_sy[2], &z); g_sz[3]=z; g_tri_near|=g_vtx_near;
 }
 
 static long pack_sxy(int i){ return ((long)(unsigned short)g_sy[i] << 16) | (unsigned short)g_sx[i]; }
@@ -201,7 +213,10 @@ void gte_stotz(long *p){ *p = g_otz; }
 void gte_stopz(long *p){ *p = g_mac0; }
 
 void gte_nclip(void)   /* 2D cross product of the 3 FIFO points (winding) */
-{ g_mac0 = (long)(g_sx[1]-g_sx[0])*(g_sy[2]-g_sy[0]) - (long)(g_sx[2]-g_sx[0])*(g_sy[1]-g_sy[0]); }
+{
+    if (g_tri_near) { g_mac0 = -1; return; }   /* near-plane cull: emitters skip nclip<=0 */
+    g_mac0 = (long)(g_sx[1]-g_sx[0])*(g_sy[2]-g_sy[0]) - (long)(g_sx[2]-g_sx[0])*(g_sy[1]-g_sy[0]);
+}
 
 void gte_avsz3(void){ g_otz = (g_sz[1]+g_sz[2]+g_sz[3])/3; }
 void gte_avsz4(void){ g_otz = (g_sz[0]+g_sz[1]+g_sz[2]+g_sz[3])/4; }
