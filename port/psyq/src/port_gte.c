@@ -40,6 +40,10 @@ void SetTransMatrix(MATRIX *m) { g_tx=m->t[0]; g_ty=m->t[1]; g_tz=m->t[2]; }
 void SetGeomOffset(long x, long y) { g_ofx=x; g_ofy=y; }
 void SetGeomScreen(long h) { g_h=h; }
 void SetBackColor(long r,long g,long b){ g_bk[0]=r; g_bk[1]=g; g_bk[2]=b; }
+/* Depth cueing is unused by this game: its lit polys go through the non-depth-cue
+ * GTE ops (NCCS/NCCT), so these stay stubs. (Confirmed by a forced-fog test that
+ * reached no on-screen geometry; the home-bank grass is white-material, unfogged,
+ * fully-lit geometry that renders the same on real hardware.) */
 void SetFarColor(long r,long g,long b){ (void)r;(void)g;(void)b; }
 void SetFogNearFar(long a,long b,long h){ (void)a;(void)b;(void)h; }
 
@@ -164,13 +168,17 @@ static void gte_project(short vx, short vy, short vz, short *osx, short *osy, lo
     if (g_nearz < 0) { const char *e = getenv("PORT_NEARZ"); g_nearz = e ? atoi(e) : 1; }
     g_vtx_near = (z < g_nearz);             /* at/behind the near plane */
     if (z < 1) z = 1;                       /* avoid div0 / behind camera */
-    {   /* PSX GTE saturates screen XY to [-0x400,0x3ff] (sets FLAG) rather than
-         * wrapping. Without this, polys straddling the near plane overflow the
-         * (short) cast and wrap to garbage coords, drawing huge junk quads. */
+    {   /* Clamp to the `short` range (not the PSX GPU's 11-bit [-0x400,0x3ff]):
+         * these screen coords go to GL, which clips each triangle to the ortho
+         * viewport. Clamping to the 11-bit range drops an off-screen vertex right
+         * at the viewport corner, so GL keeps a big diagonal sliver of the triangle
+         * instead of discarding it (a stray "bar" across the scene). Clamping only
+         * to stop the (short) cast wrapping keeps the vertex far outside the
+         * viewport in its true direction, so GL clips the whole triangle away. */
         long sx = g_ofx + x * g_h / z;
         long sy = g_ofy + y * g_h / z;
-        if (sx < -0x400) sx = -0x400; else if (sx > 0x3ff) sx = 0x3ff;
-        if (sy < -0x400) sy = -0x400; else if (sy > 0x3ff) sy = 0x3ff;
+        if (sx < -0x7fff) sx = -0x7fff; else if (sx > 0x7fff) sx = 0x7fff;
+        if (sy < -0x7fff) sy = -0x7fff; else if (sy > 0x7fff) sy = 0x7fff;
         *osx = (short)sx;
         *osy = (short)sy;
     }
@@ -244,7 +252,7 @@ static void gte_light_apply(short nx, short ny, short nz)
     }
     for (c = 0; c < 3; ++c) {
         long acc = ((long)g_colorm.m[c][0]*L[0] + (long)g_colorm.m[c][1]*L[1] + (long)g_colorm.m[c][2]*L[2]) >> SH;
-        acc += (g_bk[c] << 4);                   /* ambient 0..255 -> 0..4080 (~ONE) */
+        acc += (g_bk[c] << 4);                    /* ambient 0..255 -> 0..4080 (~ONE) */
         if (acc < 0) acc = 0; else if (acc > GTE_ONE) acc = GTE_ONE;
         long out = (mat[c] * acc) >> SH;          /* material * intensity(0..ONE) */
         if (out > 255) out = 255; else if (out < 0) out = 0;
@@ -252,7 +260,7 @@ static void gte_light_apply(short nx, short ny, short nz)
     }
 }
 void gte_ncds(void){ gte_light_apply(g_vx[0], g_vy[0], g_vz[0]); }   /* single: light from V0 normal */
-void gte_nccs(void){ gte_light_apply(g_vx[0], g_vy[0], g_vz[0]); }   /* (no depth-cue variant; same here) */
+void gte_nccs(void){ gte_light_apply(g_vx[0], g_vy[0], g_vz[0]); }
 /* Store MAC3 (non-limited view-space Z) from the preceding gte_rtps. The MR
  * local-OT path (MRStaticDisplayMeshInstance) uses this as the mesh origin's
  * view z to place its OT; stubbing it to 0 made every such mesh fail the
