@@ -589,21 +589,23 @@ int hostVideoPump(void)
         static int last_page = -1, page_frames = 0;
         if (port_cur_page != last_page) { last_page = port_cur_page; page_frames = 0; }
         else page_frames++;
-        /* Known frontend screens (confirmed from TAS screenshots):
+        /* Page ids (confirmed from TAS screenshots / telemetry):
          *   0x6 = "checking for memory cards" (boot, auto-advances)
          *   0x8 = title menu (START RACE / OPTIONS) -- Cross picks START RACE
          *   0xb = SELECT LEVEL -- Cross confirms the shown level -> gameplay
-         * On a menu page, tap Cross every ~1.5s once it has settled; also tap
-         * Start every ~3s as a fallback past any "press start" prompt. */
-        int is_menu = (port_cur_page == 0x6 || port_cur_page == 0x8 || port_cur_page == 0xb);
-        if (is_menu && auto_lvl >= 2 && page_frames >= 60) {
+         *   0x15 = GameMainloop (actual gameplay)
+         *   0x16 = LevelComplete -- Cross advances to the next level
+         * Gameplay is ONLY 0x15; every other screen (menus, level-complete,
+         * game-over, score tallies) is a "press to continue": tap Cross every
+         * ~1.5s once it has settled, and Start every ~3s as a fallback. This
+         * carries the run from one level into the next without stalling on the
+         * level-complete screen. */
+        int is_gameplay = (port_cur_page == 0x15);
+        if (!is_gameplay && auto_lvl >= 2 && page_frames >= 40) {
             if ((page_frames % 90) < 3) autob |= PB_CROSS;
             if ((page_frames % 180) == 45) autob |= PB_START;
         }
-        /* Level 3: anything that isn't a known menu page is gameplay -- drive the
-         * frog forward (Up) with occasional Left/Right to exercise movement and
-         * collision, so it progresses and doesn't idle back to the menu. */
-        if (auto_lvl >= 3 && !is_menu) {
+        if (auto_lvl >= 3 && is_gameplay) {
             if (tasbot) {
                 /* Feedback TAS: the game-side planner reads frog/grid/traffic
                  * state and returns the safe hop (or 0 to wait). */
@@ -792,6 +794,19 @@ void hostVideoPoly(int n, const int *xy, const unsigned char *rgb,
     static const int quad[] = {0,1,2, 1,3,2};
     const int *idx = (n==3) ? tri3 : quad;
     int count = (n==3) ? 3 : 6, i;
+
+    /* Near-plane artefact cull: a vertex at/just past the near plane projects to a
+     * screen coord far outside the viewport (clamped near the short bound). GL then
+     * clips the triangle, but a thin one leaves a long diagonal sliver across the
+     * scene (the "bar of light"). The port does no near-plane triangle clipping, so
+     * drop any poly with such an out-of-range vertex: a tiny missing background
+     * sliver is invisible, the bar is not. Legit on-screen geometry never gets near
+     * this bound (a few hundred px even when partly off-screen). PORT_NOCLIPCULL off. */
+    if (!getenv("PORT_NOCLIPCULL")) {
+        for (i = 0; i < n; ++i)
+            if (xy[i*2] < -4096 || xy[i*2] > 4096 || xy[i*2+1] < -4096 || xy[i*2+1] > 4096)
+                return;
+    }
 
     if (uv) {
         glEnable(GL_TEXTURE_2D);
