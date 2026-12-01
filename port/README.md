@@ -313,9 +313,29 @@ frame and plans every hop:
   isn't a turtle about to dive: it reads the turtle's own script timer
   (`SCRIPT_INFO.si_registers[0] - si_timer`) and skips turtles with too little surface time left.
 
-`PORT_TASBOT_LOG=1` adds per-decision telemetry (`START`/`FWD`/`RIDE`/`WAIT`/`DODGE`/`DIE`, a
-one-time board-row dump, and nearby-entity dumps) through a host sink, since the game image has no
-`stderr`. Reach so far: it reliably clears the entire multi-lane **road** every attempt and boards
+- **Home routing** — the home slots are checkpoint entities on the far bank (`Checkpoint_data[]`,
+  `cp_frog_collected_id`). The bot aims for an *un*collected slot, never re-enters a filled one
+  (re-entry kills), and fills them **left-to-right**: it rides the second-to-last river row (which
+  drifts one way) to get at/left of the target column, then rides the last row (drifting back) into
+  it. This is what lets it fill all five and **complete the level**.
+
+`PORT_TASBOT_LOG=1` adds per-decision telemetry (`START`/`FWD`/`RIDE`/`WAIT`/`DODGE`/`HOME`/`DIE`,
+and `FILL`/`WIN` when a home is scored or all five are filled) through a host sink, since the game
+image has no `stderr`.
+
+**Reach:** with the renderer's GTE math fixed (see below) the bot clears the multi-lane **road**,
+crosses the full five-row **river** of fast logs and diving-turtle packs, lands a frog in each of
+the five **home** slots, and **completes level 1** (`WIN 5/5`, usually with a life to spare).
+
+**The fix that unlocked the river** — jumping *off* a moving carrier runs in the carrier's local
+frame, which the game transforms to world space with `ApplyMatrixLV` (`MRApplyMatrixVEC`). The
+port's software GTE accumulated that `short`-matrix × `VECTOR` product in a **32-bit `long`**,
+which overflows for the frog's 16.16 offset (a `4095 * (256<<16)` term is ~6.8e10). The frog rode
+carriers fine (it sits at carrier-local x=0, so the overflowing term was zero) but garbled its
+world position the instant it hopped **off** toward the next row, so it could never cross. Widening
+the accumulators to 64-bit (`port_gte.c`, matching the real GTE's ~44-bit MACs) fixed it.
+
+Older reach note (pre-fix): it reliably cleared the entire multi-lane **road** every attempt and boarded
 the **river**, which is where it currently caps out — the five-row river of fast logs and
 diving-turtle packs demands frame-perfect carrier boarding on every hop, and the compounded
 per-hop risk means it reaches the first river rows but does not yet complete the combined

@@ -86,9 +86,13 @@ MATRIX *TransposeMatrix(MATRIX *m0, MATRIX *m1)
 
 static void applyM(short m[3][3], long x, long y, long z, long *ox,long *oy,long *oz)
 {
-    *ox=((long)m[0][0]*x+(long)m[0][1]*y+(long)m[0][2]*z)>>SH;
-    *oy=((long)m[1][0]*x+(long)m[1][1]*y+(long)m[1][2]*z)>>SH;
-    *oz=((long)m[2][0]*x+(long)m[2][1]*y+(long)m[2][2]*z)>>SH;
+    /* 64-bit accumulate: VECTOR inputs (e.g. the frog's 16.16 fr_entity_ofs) times
+     * 1.3.12 matrix entries exceed 32 bits -- a 4095 * (256<<16) term is ~6.8e10.
+     * The real GTE uses ~44-bit MAC accumulators, so this matches hardware and
+     * fixes garbage world positions when the frog hops off an angled carrier. */
+    *ox=(long)(((long long)m[0][0]*x+(long long)m[0][1]*y+(long long)m[0][2]*z)>>SH);
+    *oy=(long)(((long long)m[1][0]*x+(long long)m[1][1]*y+(long long)m[1][2]*z)>>SH);
+    *oz=(long)(((long long)m[2][0]*x+(long long)m[2][1]*y+(long long)m[2][2]*z)>>SH);
 }
 VECTOR *ApplyMatrix(MATRIX *m, SVECTOR *v0, VECTOR *v1)
 { applyM(m->m, v0->vx,v0->vy,v0->vz, &v1->vx,&v1->vy,&v1->vz); return v1; }
@@ -100,9 +104,10 @@ VECTOR *ApplyRotMatrix(SVECTOR *v0, VECTOR *v1)
 { applyM(g_rot.m, v0->vx,v0->vy,v0->vz, &v1->vx,&v1->vy,&v1->vz); return v1; }
 VECTOR *ApplyTransposeMatrixLV(MATRIX *m, VECTOR *v0, VECTOR *v1)
 {
-    v1->vx=((long)m->m[0][0]*v0->vx+(long)m->m[1][0]*v0->vy+(long)m->m[2][0]*v0->vz)>>SH;
-    v1->vy=((long)m->m[0][1]*v0->vx+(long)m->m[1][1]*v0->vy+(long)m->m[2][1]*v0->vz)>>SH;
-    v1->vz=((long)m->m[0][2]*v0->vx+(long)m->m[1][2]*v0->vy+(long)m->m[2][2]*v0->vz)>>SH;
+    /* 64-bit accumulate -- see applyM: VECTOR inputs overflow 32 bits. */
+    v1->vx=(long)(((long long)m->m[0][0]*v0->vx+(long long)m->m[1][0]*v0->vy+(long long)m->m[2][0]*v0->vz)>>SH);
+    v1->vy=(long)(((long long)m->m[0][1]*v0->vx+(long long)m->m[1][1]*v0->vy+(long long)m->m[2][1]*v0->vz)>>SH);
+    v1->vz=(long)(((long long)m->m[0][2]*v0->vx+(long long)m->m[1][2]*v0->vy+(long long)m->m[2][2]*v0->vz)>>SH);
     return v1;
 }
 
