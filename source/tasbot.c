@@ -90,6 +90,11 @@ extern MR_LONG			script_org_turtle_swim[];
 extern MR_ULONG				Checkpoints;
 extern GEN_CHECKPOINT_DATA	Checkpoint_data[];
 
+// Infinite-lives cheat flag (main.c). When non-zero the game skips the lives--
+// on death (frog.c), so the run never game-overs -- used to drive the bot through
+// every level. It is the same effect as the retail pause-menu code.
+extern MR_BOOL				Cheat_infinite_lives_toggle;
+
 //-----------------------------------------------------------------------------
 //	Tuning
 //-----------------------------------------------------------------------------
@@ -535,6 +540,11 @@ unsigned long TasbotInput(void)
 	MR_LONG	fwd, back, stay, ax, sign;
 
 	if (!getenv("PORT_TASBOT")) return 0;
+
+	// PORT_TASBOT_CHEAT: hold the infinite-lives cheat on, so a lost life never
+	// ends the run and the bot can march through every level (the point of the
+	// retail code the user pointed to). Set each frame -- idempotent and cheap.
+	if (getenv("PORT_TASBOT_CHEAT")) Cheat_infinite_lives_toggle = 1;
 
 	// Not safe to read game state until a level's data structures exist.
 	if (!Live_entity_root_ptr || !Grid_squares || !Grid_stacks) return 0;
